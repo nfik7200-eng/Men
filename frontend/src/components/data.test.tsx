@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Address } from "./Address";
 import { DataTable, type Column } from "./DataTable";
 import { Grade } from "./Grade";
+import { Figures } from "./ui";
 
 const ADDR = "0x00000000000000000000000000000000000000aa";
 
@@ -87,5 +88,20 @@ describe("Grade", () => {
   it("shows an unknown kind as plain text rather than guessing a grade", () => {
     render(<Grade kind="something_new" />);
     expect(screen.getByText("something new")).toBeInTheDocument();
+  });
+});
+
+describe("Figures", () => {
+  it("lists figures with missing values marked, not zeroed", () => {
+    render(<Figures label="Data held" items={[{ label: "Wallets", value: 1204 }, { label: "Blocks", value: null }]} />);
+    const dl = screen.getByLabelText("Data held");
+    expect(within(dl).getByText("1,204")).toBeInTheDocument();
+    expect(within(dl).getByText("Not retrieved")).toBeInTheDocument();
+    expect(within(dl).queryByText("0")).toBeNull();
+  });
+  it("shows the reason in place of a missing value", () => {
+    render(<Figures label="Position" items={[{ label: "Cursor", value: null, hint: "Not started: the cursor is not set" }]} />);
+    expect(screen.getByText("Not started: the cursor is not set")).toBeInTheDocument();
+    expect(screen.queryByText("Not retrieved")).toBeNull();
   });
 });

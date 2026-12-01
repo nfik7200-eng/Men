@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { ApiError } from "../api/client";
+import { fmtInt } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
 
 export type Tone = "ok" | "warn" | "bad" | "idle" | "info";
@@ -53,6 +54,31 @@ export function Stat({ label, value, hint }: { label: string; value: ReactNode; 
       <span className="stat-label">{label}</span>
       {hint ? <span className="stat-hint">{hint}</span> : null}
     </div>
+  );
+}
+
+export function Figures({ label, items }: {
+  label: string;
+  items: { label: string; value: number | null; hint?: string | undefined }[];
+}) {
+  return (
+    <dl className="figures" aria-label={label}>
+      {items.map((item) => (
+        <div className="figure" key={item.label}>
+          <dt>{item.label}</dt>
+          <dd>
+            {item.value === null ? (
+              <span className="figure-missing">{item.hint ?? "Not retrieved"}</span>
+            ) : (
+              <>
+                <span className="figure-value">{fmtInt(item.value)}</span>
+                {item.hint ? <span className="figure-hint">{item.hint}</span> : null}
+              </>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
