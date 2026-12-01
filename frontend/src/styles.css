@@ -373,3 +373,26 @@ td a, dd a, li > a:only-child { display: inline-flex; align-items: center; min-h
 .sort-button { font: inherit; color: inherit; font-weight: inherit; background: none; border: 0; padding: 0; cursor: pointer; min-height: var(--target); display: inline-flex; align-items: center; gap: 4px; text-align: inherit; }
 .sort-button:hover .sort-mark { color: var(--accent); }
 .sort-mark { font-size: 10px; }
+
+/* overview */
+.attention { border: 1px solid var(--line); border-left: 4px solid var(--attention); border-radius: var(--radius); background: var(--surface); padding: var(--s3) var(--s4); display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.attention-head { display: flex; align-items: center; gap: var(--s2); }
+.attention-count { color: var(--attention); font-weight: 600; font-variant-numeric: tabular-nums; }
+.attention-clear { margin: 0; color: var(--muted); }
+.attention-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.attention-row { display: flex; justify-content: space-between; align-items: center; gap: var(--s3); padding: var(--s2) 0 var(--s2) var(--s3); border-top: 1px solid var(--line); font-size: var(--fs-lg); overflow-wrap: anywhere; min-width: 0; box-shadow: inset 3px 0 0 var(--idle); }
+.attention-row:first-child { border-top: 0; }
+.attention-row a { flex: none; display: inline-flex; align-items: center; min-height: var(--target); font-size: var(--fs-md); }
+.attention-text { min-width: 0; }
+.attention-bad { box-shadow: inset 3px 0 0 var(--bad); }
+.attention-warn { box-shadow: inset 3px 0 0 var(--warn); }
+.attention-info { box-shadow: inset 3px 0 0 var(--info); }
+.overview-figures { grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr); align-items: start; }
+.finding-row .pill { margin-left: auto; }
+@media (max-width: 1100px) {
+  .overview-figures { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 820px) {
+  .overview-bands, .overview-figures { grid-template-columns: minmax(0, 1fr); }
+  .attention-row { flex-wrap: wrap; }
+}

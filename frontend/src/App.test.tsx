@@ -21,7 +21,7 @@ describe("BIP dashboard", () => {
     expect(screen.getByText("No findings recorded")).toBeInTheDocument();
     expect(screen.getByText("No activity yet")).toBeInTheDocument();
     expect(screen.getAllByText("Adapter ready, not connected")).toHaveLength(2);
-    expect(screen.getByText("0 / 10")).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "Providers by state" })).getByRole("row", { name: "Healthy 0" })).toBeInTheDocument();
     expect(screen.getAllByText("Not retrieved")).toHaveLength(2);
   });
 
