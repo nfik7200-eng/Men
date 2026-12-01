@@ -21,15 +21,18 @@ Companion document: `docs/FRONTEND_API_MAP.md` (page → component → endpoint 
 
 ## 2. Information architecture
 
-### 2.1 Grouped navigation (approved)
+### 2.1 Grouped navigation (approved; regrouped 2026-12-01, ADR-062 Proposed)
+
+Six labelled groups of at most five links each. Every route is kept; only grouping changed.
 
 | Group | Items | Purpose |
 |---|---|---|
-| Monitor | Overview, Chains, Providers | State of this BIP instance and its data sources |
-| Explore | Wallets, Flows, Graph | Look at stored on-chain evidence |
-| Intelligence | Research, Opportunities | Classification, investigations, research leads |
-| Cases | Investigations, Watchlists | Analyst-curated work |
-| — | Settings | Read-only configuration |
+| Monitor | Overview, Alerts, Chains, Providers, Coverage | State of this BIP instance and what needs attention |
+| Explore | Wallets, Flows, Graph, Clusters, Explorer | Look at stored on-chain evidence |
+| Intelligence | Signals, Research, Opportunities, Attribution, Strategies | Classification, research leads and tracked strategies |
+| Cases | Investigations, Case Workbench, Watchlists | Analyst-curated work |
+| Data | Data sources, Web feeds, Models, Curation | Where data comes from and how models are reviewed |
+| Admin | System, Setup, Settings | Configuration and instance setup |
 
 - **Desktop (≥ 900 px):** a fixed left sidebar, 232 px wide, with group headings. A group heading is a plain text label in sentence case; it is not a link and not collapsible. The current item carries `aria-current="page"`, an accent bar and stronger text.
 - **Tablet and mobile (< 900 px):** a top bar with the brand, the global search and a "Menu" button. The menu opens a full-height drawer with the same groups. The drawer traps focus while open, closes on Escape, on route change and when the backdrop is tapped, and returns focus to the "Menu" button.

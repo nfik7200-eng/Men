@@ -160,16 +160,21 @@ describe("BIP dashboard", () => {
     expect(screen.getByText("unknown")).toBeInTheDocument(); // null block time is not fabricated
   });
 
-  it("groups the navigation into Monitor, Explore, Intelligence and Cases", () => {
+  it("groups the navigation into six labelled groups of at most five links", () => {
     installFakeBackend();
     renderAt("/");
     const nav = screen.getByRole("navigation", { name: "Main" });
-    expect(NAV_GROUPS.map((g) => g.label)).toEqual(["Monitor", "Explore", "Intelligence", "Cases", ""]);
-    for (const name of ["Monitor", "Explore", "Intelligence", "Cases"]) {
+    const labels = ["Monitor", "Explore", "Intelligence", "Cases", "Data", "Admin"];
+    expect(NAV_GROUPS.map((g) => g.label)).toEqual(labels);
+    for (const g of NAV_GROUPS) expect(g.items.length).toBeLessThanOrEqual(5);
+    // Every route that existed before the regrouping is still reachable.
+    const routes = ["/", "/alerts", "/attribution", "/cases", "/chains", "/clusters", "/coverage", "/curation", "/explorer", "/flows", "/graph", "/investigations", "/models", "/opportunities", "/providers", "/research", "/settings", "/setup", "/signals", "/sources", "/strategies", "/system", "/wallets", "/watchlists", "/web"];
+    expect(NAV.map((n) => n.to).sort()).toEqual(routes);
+    for (const name of labels) {
       expect(within(nav).getByText(name)).toBeInTheDocument();
     }
     const monitor = within(nav).getByRole("list", { name: "Monitor" });
-    expect(within(monitor).getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Chains", "Providers"]);
+    expect(within(monitor).getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Alerts", "Chains", "Providers", "Coverage"]);
     expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   });
 
