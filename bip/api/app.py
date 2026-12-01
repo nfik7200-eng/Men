@@ -28,6 +28,7 @@ from bip.api.protection import ProtectionMiddleware
 from bip.api.routes import (
     auth,
     chains,
+    clusters,
     curation,
     dashboard,
     discovery,
@@ -343,6 +344,7 @@ def create_app(
         intelligence,
         discovery,
         entities,
+        clusters,
         ml,
         research,
         strategies,

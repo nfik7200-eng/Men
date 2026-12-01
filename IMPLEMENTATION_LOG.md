@@ -1833,3 +1833,21 @@ $ gitleaks dir . / git --staged  -> no leaks found
 - Setup page: `BIP_PROVIDER_GCP_SERVICE_ACCOUNT` (replaces the unused `BIP_PROVIDER_GCP_PROJECT`) accepts a pasted service-account JSON and validates it without echoing it; `_FILE` also works. Two budget settings are editable. The Sources page has a BigQuery panel (estimate, run, monthly usage).
 - Tests: `tests/sources/test_bigquery.py` (22 tests: key parsing, JWT verified with the public key, input validation, parameter binding, dry-run gate, per-query and monthly refusals across a restart, polling, truncation, timeout counting, token reuse and redaction, `_FILE` key, API) and a Setup key test. Frontend: a BigQuery panel test. `ruff check` clean; `uv run pyright` 0 errors; frontend `tsc`, `eslint`, `vitest` 313/313 passed, `vite build` ok.
 - Not done: no live BigQuery call (the owner has not created a Google Cloud service account yet); the Solana dataset; bulk backfill into Bronze/Silver.
+
+## 2026-12-01 — Wallet clusters and money movement, v1 (ADR-061, Proposed)
+
+- Three parallel research agents covered clustering heuristics (Victor 2020, Tutela, Solana practice), BIP's movement data, and graph UI plus evaluation. The synthesis is in `docs/superpowers/specs/2026-12-01-clusters-and-movements-design.md`.
+- Built:
+  - `bip/intel/clusters.py`, `bip/intel/movements.py` and `bip/intel/cluster_service.py`;
+  - routes `GET /clusters/{chain}`, `GET /clusters/{chain}/{id}` and `POST /clusters/{chain}/expand`;
+  - the frontend page `Clusters` (SVG bubble map, evidence panel, expand form).
+  - No new dependency, no migration, no paid service.
+- Tests:
+  - `tests/intel/test_clusters.py`, 10 tests on a reference ledger: exact membership; hub exclusion; deposit addresses never members; strong-only level; weak links never merged; deterministic ids; size-cap refusal; a funder of too many wallets links nobody; a single payment is not a sweep; movement classes; flow sums with missing amounts kept separate.
+  - `tests/intel/test_cluster_api.py`, 5 tests over a temporary database: overview, truncation, expand picks non-hub counterparties, one expansion at a time, API detail/404/422 and roles.
+  - Frontend `clusters.test.tsx`, 3 tests: deterministic layout, map and evidence, expand.
+  - Checks: `ruff` clean; `uv run pyright` 0 errors; frontend `tsc`, `eslint` clean; `vitest` 316/316; `vite build` ok.
+- Live, on the VPS:
+  - The first run gave 6 clusters, 5 of them sweep artefacts of single payments in sparse data. Adding `min_sweep_transfers = 2` (test-first) left 1 shared-funder cluster of 4 wallets.
+  - Movements: 4 cex_deposit, 7 internal_move, 100 transfer, 4 unknown, from 115 transfers.
+  - `POST /clusters/ethereum/expand` around the cluster's funder ingested 4 wallets with 107 RPC calls on free providers. All runs succeeded and 21 transfers were added.

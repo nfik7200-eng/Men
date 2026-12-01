@@ -433,6 +433,37 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
     if (path.startsWith("/sources/etherscan/contract/") && method === "POST")
       return json(409, { error: { code: "not_configured", message: "Etherscan API V2 needs a key: add it on the Setup page" } });
     if (path.startsWith("/sources/records")) return json(200, { items: [] });
+    if (path.startsWith("/clusters/")) {
+      const bare = decodeURIComponent(path.split("?")[0] ?? path);
+      const cov = { transfers_scanned: 77, max_rows: 20000, truncated: false, oldest: now, newest: now, wallets_ingested: 3 };
+      const lim = ["Built only from transfers BIP has stored."];
+      const st = "Clusters group addresses that on-chain evidence suggests are controlled together.";
+      if (bare === "/clusters/ethereum/expand" && method === "POST")
+        return json(200, { chain: "ethereum", seed: "0xaa", rpc_calls: 12, candidates_skipped_already_ingested: 0,
+          runs: [{ address: "0x00000000000000000000000000000000000000aa", role: "seed", status: "succeeded", rpc_calls: 12 }] });
+      if (bare === "/clusters/ethereum" && method === "GET")
+        return json(200, { data_origin: "stored_observations", chain: "ethereum", version: "clusters-1.0.0", movements_version: "movements-1.0.0",
+          level: "probable", statement: st, clusters_total: 2, clusters_truncated: false, flows_truncated: false,
+          clusters: [
+            { id: "c:ethereum:aaaaaaaaaaaa", size: 4, basis: "hypothesis", rules: { shared_funder: 3 }, members_preview: ["0xf1"], members_truncated: false, ingested_members: 1 },
+            { id: "c:ethereum:bbbbbbbbbbbb", size: 2, basis: "statistical_signal", rules: { deposit_reuse: 1 }, members_preview: ["0xa1"], members_truncated: false, ingested_members: 0 },
+          ],
+          flows: [{ source: "c:ethereum:aaaaaaaaaaaa", target: "c:ethereum:bbbbbbbbbbbb", source_is_cluster: true, target_is_cluster: true, asset: null,
+            count: 2, amount_raw: "3000000000000000000", amount: "3", missing_amounts: 1, first_seen: now, last_seen: now, classes: { transfer: 2 },
+            evidence: ["0xt1"], intra_cluster: false }],
+          class_totals: { cex_deposit: 3, internal_move: 5, swap_buy: 0, swap_sell: 0, transfer: 10, mint: 0, burn: 0, unknown: 2 },
+          links_by_rule: { shared_funder: 3, deposit_reuse: 1 }, deposit_addresses: 2, deposit_hubs: 1, excluded_addresses: 4,
+          refused_merges: [], coverage: cov, limitations: lim });
+      if (bare === "/clusters/ethereum/c:ethereum:bbbbbbbbbbbb")
+        return json(200, { data_origin: "stored_observations", chain: "ethereum", id: "c:ethereum:bbbbbbbbbbbb", basis: "statistical_signal",
+          rules: { deposit_reuse: 1 }, statement: st, coverage: cov, limitations: lim, weak_links: [],
+          members: [{ address: "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", account_type: null, ingested: false, counterparties: 1 },
+                    { address: "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", account_type: "externally_owned_account", ingested: true, counterparties: 2 }],
+          links: [{ rule: "deposit_reuse", rule_version: "clusters-1.0.0", strength: "strong", a: "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                    b: "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", evidence: ["0xdep1", "0xdep2", "0xfwd1"], detail: {} }],
+          flows: [] });
+      return err(404, "not_found", "No such cluster in the current data.");
+    }
     if (path === "/sources/bigquery/usage" && method === "GET")
       return json(200, { month: "2026-12", bytes_processed: 0, queries: 0, monthly_max_bytes: 549755813888, per_query_max_bytes: 10737418240,
         bytes_left: 549755813888, max_days: 31, basis: "bip_count",

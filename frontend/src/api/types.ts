@@ -1653,3 +1653,32 @@ export type BigQueryResult = ProviderReported & {
   bytes_processed: number | null; bytes_billed: number | null; total_rows: number | null; complete: boolean;
   columns: string[]; rows: Record<string, unknown>[]; estimated_bytes: number; counted_bytes: number;
 };
+
+export type ClusterLink = {
+  rule: string; rule_version: string; strength: "strong" | "medium" | "weak"; a: string; b: string; evidence: string[]; detail: Record<string, unknown>;
+};
+export type ClusterFlow = {
+  source: string; target: string; source_is_cluster: boolean; target_is_cluster: boolean; asset: string | null; count: number;
+  amount_raw: string | null; amount: string | null; missing_amounts: number; first_seen: string | null; last_seen: string | null;
+  classes: Record<string, number>; evidence: string[]; intra_cluster: boolean;
+};
+export type ClusterCoverage = { transfers_scanned: number; max_rows: number; truncated: boolean; oldest: string | null; newest: string | null; wallets_ingested: number };
+export type ClusterSummary = {
+  id: string; size: number; basis: "statistical_signal" | "hypothesis"; rules: Record<string, number>; members_preview: string[];
+  members_truncated: boolean; ingested_members: number;
+};
+export type ClustersOverview = {
+  data_origin: DataOrigin; chain: string; version: string; movements_version: string; level: "probable" | "strong"; statement: string;
+  clusters: ClusterSummary[]; clusters_total: number; clusters_truncated: boolean; flows: ClusterFlow[]; flows_truncated: boolean;
+  class_totals: Record<string, number>; links_by_rule: Record<string, number>; deposit_addresses: number; deposit_hubs: number;
+  excluded_addresses: number; refused_merges: { link: ClusterLink; would_be_size: number; note: string }[]; coverage: ClusterCoverage; limitations: string[];
+};
+export type ClusterDetail = {
+  data_origin: DataOrigin; chain: string; id: string; basis: string; rules: Record<string, number>; statement: string;
+  members: { address: string; account_type: string | null; ingested: boolean; counterparties: number }[];
+  links: ClusterLink[]; weak_links: ClusterLink[]; flows: ClusterFlow[]; coverage: ClusterCoverage; limitations: string[];
+};
+export type ClusterExpand = {
+  chain: string; seed: string; rpc_calls: number; candidates_skipped_already_ingested: number;
+  runs: { address: string; role: string; status?: string | null; rpc_calls?: number | null; message?: string | null }[];
+};

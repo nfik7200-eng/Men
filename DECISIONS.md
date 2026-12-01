@@ -890,3 +890,39 @@ The Stage 3 verification audit found three correctness problems.
 - Results are stored in `source_records` as provider-reported observations, with job id, bytes, the response hash and a `complete` flag for truncated results.
 
 **Consequences.** Free, bounded wallet history from BigQuery once the owner creates a Google Cloud project (sandbox, no billing account) and a service account with the BigQuery Job User role. In the sandbox the worst case is exhausting the monthly free quota, not a bill. BIP's byte count is its own; Google's console is authoritative. Not done: the Solana dataset, bulk backfill into Bronze/Silver, and scheduled queries. The older unwired `bip/acquisition/bigquery.py` remains.
+
+## ADR-061 Rule-based wallet clusters and movement classes, computed on demand from stored transfers (Proposed; owner goal 2026-12-01, roadmap Phase 2 "entity clustering")
+
+**Context.** The owner wants to see wallet clusters (one controller, many wallets) and how money moves, at no cost and without training. Three research passes (clustering literature, movement data in BIP, graph UI and evaluation) are summarised in `docs/superpowers/specs/2026-12-01-clusters-and-movements-design.md`.
+
+**Decision.**
+- `bip/intel/clusters.py` (`clusters-1.0.0`): links from stored transfers.
+  - `deposit_reuse` (strong): a behavioural deposit address, after Victor 2020, with no exchange list needed.
+  - `shared_funder` (medium): first native funding, both computed from transfers and taken from stored `funded_by`.
+  - `common_sweep` (medium): at least 80% of an asset's outflow, in at least 2 transfers, to one collector.
+  - `mutual_transfers` (weak): shown, never merged.
+- Guards before linking:
+  - Exclude contracts (stored creations, account-type labels, token addresses, base assets), approved service labels and the zero address.
+  - Exclude any address with more than 50 distinct counterparties.
+  - Refuse merges past 50 members and report them.
+- Merging is union-find on strong links, or on strong plus medium links (`probable`, the default). Cluster ids are a hash of the members plus the version.
+- `bip/intel/movements.py` (`movements-1.0.0`):
+  - Classes: mint/burn, cex_deposit, internal_move, swap_buy/swap_sell (both legs in one transaction), transfer, unknown.
+  - Flows between clusters keep missing amounts out of the sums.
+  - bridge and cex_withdrawal are not produced: they need a curated list.
+- Everything is computed on demand, bounded at 20,000 newest canonical rows. There is no new table and no migration.
+- API:
+  - `GET /clusters/{chain}` (viewer)
+  - `GET /clusters/{chain}/{id}` (viewer)
+  - `POST /clusters/{chain}/expand` (admin): ingests a seed and at most 10 non-hub counterparties through the existing wallet ingestion and free providers.
+- New frontend page **Clusters**: a deterministic SVG bubble map, flow lines, an evidence panel and the expand form. No new dependency.
+
+**Consequences.** Clusters are labelled statistical signal (a strong link is present) or hypothesis, never identity. Results depend on how much data BIP has stored, and the expand action is the free way to grow it.
+
+On live data (115 transfers on 2026-12-01) the first version of the sweep rule produced 5 groups that were artefacts of single payments. The minimum of 2 transfers removed them, and 1 shared-funder cluster remains. Not done:
+- persisted clusters and alerts on cluster changes;
+- USD values;
+- a curated exchange/bridge/mixer list;
+- Solana co-signer and authority rules (needs signer parsing);
+- ERC-20 approval self-authorization (needs Approval logs);
+- labels such as whale, dev, insider, exploiter and copy trader built on top of clusters.

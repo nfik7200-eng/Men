@@ -26,6 +26,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/wallets", label: "Wallets", heading: "Wallet Intelligence" },
       { to: "/flows", label: "Flows", heading: "Capital Flows" },
       { to: "/graph", label: "Graph", heading: "Relationship Graph" },
+      { to: "/clusters", label: "Clusters", heading: "Wallet clusters" },
       { to: "/explorer", label: "Explorer", heading: "Temporal Explorer" },
     ],
   },

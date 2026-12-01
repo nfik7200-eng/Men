@@ -1,5 +1,5 @@
 import { csrfToken, sessionEnded } from "../auth/session";
-import type { BigQueryEstimate, BigQueryResult, BigQueryUsage, DiscoveryRunResult,
+import type { BigQueryEstimate, ClusterDetail, ClusterExpand, ClustersOverview, BigQueryResult, BigQueryUsage, DiscoveryRunResult,
   ContractInfo,
   ExplorerTxs,
   Prices,
@@ -299,6 +299,11 @@ export const api = {
     request<ExplorerTxs>(`/sources/etherscan/transactions/${enc(address)}?kind=${kind}`, { method: "POST" }),
   sourceRecords: (provider: string, kind: string) =>
     request<{ items: SourceRecord[] }>(`/sources/records?provider=${enc(provider)}&kind=${enc(kind)}`),
+  clusters: (chain: string, level: "probable" | "strong") => request<ClustersOverview>(`/clusters/${enc(chain)}?level=${level}`),
+  clusterDetail: (chain: string, id: string, level: "probable" | "strong") =>
+    request<ClusterDetail>(`/clusters/${enc(chain)}/${enc(id)}?level=${level}`),
+  expandCluster: (chain: string, address: string, limit: number) =>
+    request<ClusterExpand>(`/clusters/${enc(chain)}/expand`, { method: "POST", ...json({ address, limit }) }),
   bigqueryUsage: () => request<BigQueryUsage>("/sources/bigquery/usage"),
   bigqueryEstimate: (template: string, address: string, start: string, end: string) =>
     request<BigQueryEstimate>(`/sources/bigquery/${enc(template)}/${enc(address)}/estimate?start=${enc(start)}&end=${enc(end)}`, { method: "POST" }),

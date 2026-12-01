@@ -11,6 +11,7 @@ import Coverage from "./pages/Coverage";
 import Models from "./pages/Models";
 import GraphPage from "./pages/Graph";
 import GraphExplorerPage from "./pages/GraphExplorer";
+import ClustersPage from "./pages/Clusters";
 import Investigations, { CaseDetailPage, CaseWorkbench, InvestigationDetail } from "./pages/Investigations";
 import Opportunities from "./pages/Opportunities";
 import Overview from "./pages/Overview";
@@ -86,6 +87,7 @@ function Shell() {
           <Route path="/flows" element={<CapitalFlows />} />
           <Route path="/graph" element={<GraphPage />} />
           <Route path="/explorer" element={<GraphExplorerPage />} />
+          <Route path="/clusters" element={<ClustersPage />} />
           <Route path="/opportunities" element={<Opportunities />} />
           <Route path="/strategies" element={<Strategies />} />
           <Route path="/curation" element={<Curation />} />

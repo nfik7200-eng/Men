@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-211 routes in 20 groups.
+214 routes in 21 groups.
 
 ### auth
 
@@ -139,6 +139,34 @@ Parameters: `chain` (path, required): string (len>=1, len<=32)
 <details><summary><code>GET /api/v1/chains/{chain}/network</code></summary>
 
 Parameters: `chain` (path, required): string (len>=1, len<=32)
+
+</details>
+
+### clusters
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/clusters/{chain}` | viewer | Overview |
+| POST | `/api/v1/clusters/{chain}/expand` | admin | Expand: Ingest a seed wallet and up to ``limit`` of its counterparties (free providers, bounded). |
+| GET | `/api/v1/clusters/{chain}/{cluster_id}` | viewer | Detail |
+
+<details><summary><code>GET /api/v1/clusters/{chain}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `level` (query): `probable` | `strong`; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/clusters/{chain}/expand</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32)
+
+Body (`*` required): `address` *: string (len>=3, len<=100); `limit`: integer (>=0.0, <=10.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/clusters/{chain}/{cluster_id}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `cluster_id` (path, required): string; `level` (query): `probable` | `strong`
 
 </details>
 
