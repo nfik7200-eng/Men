@@ -370,3 +370,6 @@ td a, dd a, li > a:only-child { display: inline-flex; align-items: center; min-h
 .chart-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); }
 .chart-legend li { display: inline-flex; align-items: center; gap: var(--s1); font-variant-numeric: tabular-nums; }
 .chart-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.sort-button { font: inherit; color: inherit; font-weight: inherit; background: none; border: 0; padding: 0; cursor: pointer; min-height: var(--target); display: inline-flex; align-items: center; gap: 4px; text-align: inherit; }
+.sort-button:hover .sort-mark { color: var(--accent); }
+.sort-mark { font-size: 10px; }
