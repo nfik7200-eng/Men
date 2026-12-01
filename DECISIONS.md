@@ -926,3 +926,15 @@ On live data (115 transfers on 2026-12-01) the first version of the sweep rule p
 - Solana co-signer and authority rules (needs signer parsing);
 - ERC-20 approval self-authorization (needs Approval logs);
 - labels such as whale, dev, insider, exploiter and copy trader built on top of clusters.
+
+## ADR-062 UI clarity: self-hosted Atkinson fonts, Recharts chart kit, regrouped navigation (Proposed; owner answers 2026-12-01)
+
+**Context.** The owner asked for a clearer interface. Answers on 2026-12-01: scope is the shell, Overview and a shared component kit first, then Chains, Providers, Coverage and Wallets; regroup the navigation; self-host the Atkinson fonts; use a chart library.
+
+**Decision.**
+- Fonts: `@fontsource/atkinson-hyperlegible-next` (400, 600) and `@fontsource/atkinson-hyperlegible-mono` (400), bundled by Vite. No runtime network. Supersedes the IBM Plex option in `docs/FRONTEND_ARCHITECTURE.md` §12 item 1.
+- Chart library: Recharts (SVG, styleable from CSS, testable in jsdom), used behind the shared kit, not directly in pages.
+- Navigation is regrouped; the grouping is specified in the UI clarity plan.
+- Palette lifted a step (`docs/FRONTEND_ARCHITECTURE.md` §6.2) with a new `--attention` token. A contrast test guards every text token (4.5:1) and the control border (3:1).
+
+**Consequences.** Three new frontend dependencies (two font packages, one chart library), all MIT or OFL, no backend change, no cost. The production CSP is unchanged (`style-src 'self'`; fonts are same-origin files). Reversible: dropping the font imports falls back to the system stacks.
