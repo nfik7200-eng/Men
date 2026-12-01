@@ -433,6 +433,17 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
     if (path.startsWith("/sources/etherscan/contract/") && method === "POST")
       return json(409, { error: { code: "not_configured", message: "Etherscan API V2 needs a key: add it on the Setup page" } });
     if (path.startsWith("/sources/records")) return json(200, { items: [] });
+    if (path === "/sources/bigquery/usage" && method === "GET")
+      return json(200, { month: "2026-12", bytes_processed: 0, queries: 0, monthly_max_bytes: 549755813888, per_query_max_bytes: 10737418240,
+        bytes_left: 549755813888, max_days: 31, basis: "bip_count",
+        templates: [{ name: "eth_token_transfers", title: "ERC-20/721 transfers to or from an address", dataset: "bigquery-public-data.crypto_ethereum.token_transfers" }] });
+    if (path.startsWith("/sources/bigquery/") && path.split("?")[0]?.endsWith("/estimate") && method === "POST")
+      return json(200, { template: "eth_token_transfers", subject: "x", estimated_bytes: 2147483648, allowed: true, reason: null, bytes_left: 549755813888 });
+    if (path.startsWith("/sources/bigquery/eth_token_transfers/") && method === "POST")
+      return json(200, { template: "eth_token_transfers", dataset: "bigquery-public-data.crypto_ethereum.token_transfers", address: "0xaa", start: "2026-11-24",
+        end: "2026-11-30", job_id: "job_1", cache_hit: false, bytes_processed: 2147483648, bytes_billed: 2147483648, total_rows: 1, complete: true,
+        columns: ["token_address", "value"], rows: [{ token_address: "0xa0b8", value: null }], estimated_bytes: 2147483648, counted_bytes: 2147483648,
+        evidence_class: "verified_observation", basis: "provider_reported" });
     if (path === "/web/feeds" && method === "GET") return json(200, { items: webState.feeds, contact_set: false });
     if (path.startsWith("/web/items")) return json(200, { items: webState.items, total: webState.items.length, limit: 100, offset: 0 });
     if (path === "/web/feeds/refresh" && method === "POST") {

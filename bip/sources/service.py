@@ -1,4 +1,4 @@
-"""Keyed REST integrations: status, connection tests, prices, Etherscan lookups, Dune results.
+"""Keyed REST integrations: status, tests, prices, Etherscan lookups, Dune and BigQuery results.
 
 Every result stored here is labelled an observation of the provider's answer (``basis:
 provider_reported``), not an independently verified fact. Writes are small and bounded: one
@@ -9,18 +9,28 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
 
 from bip.config.settings import SourcesSettings
 from bip.db import schema
 from bip.db.repository import Repository
-from bip.sources import coingecko, dune, etherscan
+from bip.sources import bigquery, coingecko, dune, etherscan
 from bip.sources.client import SourceClient, SourceError, SourceResponse
 
-INTEGRATIONS = ("coingecko", "etherscan", "dune", "moralis", "birdeye", "solscan", "bitquery")
+INTEGRATIONS = (
+    "coingecko",
+    "etherscan",
+    "dune",
+    "moralis",
+    "birdeye",
+    "solscan",
+    "bitquery",
+    "bigquery",
+)
+PROVIDER_BQ = bigquery.PROVIDER
 EVIDENCE = {"evidence_class": "verified_observation", "basis": "provider_reported"}
 _MAX_PAYLOAD = 2_000_000
 
@@ -31,6 +41,8 @@ class SourcesService:
         self.cfg = cfg
         self.client = client
         self._lock = threading.Lock()
+        self._bq_lock = threading.Lock()
+        self._bq_tokens = bigquery.TokenCache()
 
     # ------------------------------------------------------------------ status and tests
 
@@ -82,6 +94,8 @@ class SourcesService:
                 from bip.sources import solscan
 
                 resp = solscan.ping(self.client)
+            elif provider_id == "bigquery":
+                return self._bigquery_test()
             elif provider_id == "bitquery":
                 from bip.sources import bitquery
 
@@ -286,6 +300,133 @@ class SourcesService:
             self._put_record("dune", "query_result", str(qid), payload, resp)
             out.append({"query_id": qid, "ok": True, "rows": len(payload["rows"]), "error": None})
         return {"queries": out}
+
+    # ------------------------------------------------------------------ BigQuery
+
+    def _bigquery_test(self) -> dict[str, Any]:
+        """Sign in and dry-run one tiny template (free: dry runs process no bytes)."""
+        sa = bigquery.load_account(self.client)
+        token = self._bq_tokens.get(self.client, sa)
+        today = datetime.now(UTC).date()
+        spec = bigquery.build(
+            "eth_token_transfers",
+            "0x" + "0" * 40,
+            today,
+            today,
+            max_days=self.cfg.bigquery_max_days,
+            limit=1,
+        )
+        est = bigquery.dry_run(self.client, token, sa, spec)
+        return {
+            "ok": True,
+            "code": "ok",
+            "message": f"Signed in to project {sa.project_id}; a one-day query would scan "
+            f"{bigquery.human_bytes(est)}.",
+        }
+
+    def bigquery_usage(self) -> dict[str, Any]:
+        month = bigquery.month_key()
+        t = schema.bigquery_usage
+        with self.repo.transaction() as conn:
+            row = conn.execute(select(t).where(t.c.month == month)).mappings().first()
+        used = int(row["bytes_processed"]) if row else 0
+        return {
+            "month": month,
+            "bytes_processed": used,
+            "queries": int(row["queries"]) if row else 0,
+            "monthly_max_bytes": self.cfg.bigquery_monthly_max_bytes,
+            "per_query_max_bytes": self.cfg.bigquery_per_query_max_bytes,
+            "bytes_left": max(self.cfg.bigquery_monthly_max_bytes - used, 0),
+            "max_days": self.cfg.bigquery_max_days,
+            "templates": bigquery.template_catalog(),
+            "basis": "bip_count",
+        }
+
+    def _bq_add(self, month: str, n: int) -> None:
+        t = schema.bigquery_usage
+        now = self.now()
+        with self.repo.transaction() as conn:
+            done = conn.execute(
+                update(t)
+                .where(t.c.month == month)
+                .values(
+                    bytes_processed=t.c.bytes_processed + n, queries=t.c.queries + 1, updated_at=now
+                )
+            )
+            if done.rowcount == 0:
+                conn.execute(
+                    insert(t).values(month=month, bytes_processed=n, queries=1, updated_at=now)
+                )
+
+    def _bq_spec(self, template: str, address: str, start: date, end: date) -> bigquery.QuerySpec:
+        return bigquery.build(
+            template,
+            address,
+            start,
+            end,
+            max_days=self.cfg.bigquery_max_days,
+            limit=self.cfg.bigquery_max_rows,
+        )
+
+    def bigquery_estimate(
+        self, template: str, address: str, start: date, end: date
+    ) -> dict[str, Any]:
+        spec = self._bq_spec(template, address, start, end)
+        sa = bigquery.load_account(self.client)
+        est = bigquery.dry_run(self.client, self._bq_tokens.get(self.client, sa), sa, spec)
+        usage = self.bigquery_usage()
+        try:
+            bigquery.check_budget(
+                est,
+                usage["bytes_processed"],
+                per_query_max=self.cfg.bigquery_per_query_max_bytes,
+                monthly_max=self.cfg.bigquery_monthly_max_bytes,
+            )
+            allowed, reason = True, None
+        except SourceError as exc:
+            allowed, reason = False, str(exc)
+        return {
+            "template": template,
+            "subject": spec.subject,
+            "estimated_bytes": est,
+            "allowed": allowed,
+            "reason": reason,
+            "bytes_left": usage["bytes_left"],
+        }
+
+    def bigquery_query(self, template: str, address: str, start: date, end: date) -> dict[str, Any]:
+        spec = self._bq_spec(template, address, start, end)
+        if not self._bq_lock.acquire(blocking=False):
+            raise SourceError("busy", "a BigQuery query is already running")
+        try:
+            sa = bigquery.load_account(self.client)
+            token = self._bq_tokens.get(self.client, sa)
+            est = bigquery.dry_run(self.client, token, sa, spec)
+            month = bigquery.month_key()
+            bigquery.check_budget(
+                est,
+                self.bigquery_usage()["bytes_processed"],
+                per_query_max=self.cfg.bigquery_per_query_max_bytes,
+                monthly_max=self.cfg.bigquery_monthly_max_bytes,
+            )
+            try:
+                payload, resp = bigquery.run(
+                    self.client, token, sa, spec, max_bytes=self.cfg.bigquery_per_query_max_bytes
+                )
+            except SourceError:
+                # A failed job may still have scanned: count the estimate to stay conservative.
+                self._bq_add(month, est)
+                raise
+            counted = max(est, payload["bytes_billed"] or 0, payload["bytes_processed"] or 0)
+            if payload.get("cache_hit") is True:
+                counted = 0  # cached results are free (BigQuery pricing)
+            self._bq_add(month, counted)
+            payload["estimated_bytes"] = est
+            payload["counted_bytes"] = counted
+            self._put_record(PROVIDER_BQ, template, spec.subject, payload, resp)
+            return {**payload, **EVIDENCE}
+        finally:
+            self._bq_lock.release()
 
     @staticmethod
     def now() -> datetime:

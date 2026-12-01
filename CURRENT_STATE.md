@@ -1,8 +1,12 @@
 # Current State
 
-_Last updated: 2026-11-23 (setup from the web app; earlier: lake storage layer Part A; earlier: Telegram alert delivery, off by default; earlier the same day: hardening fixes; before that: free provider expansion and the rebase repair below)_
+_Last updated: 2026-12-01 (first VPS run and live provider responses; earlier 2026-11-23: setup from the web app; earlier: lake storage layer Part A; earlier: Telegram alert delivery, off by default; earlier the same day: hardening fixes; before that: free provider expansion and the rebase repair below)_
 
 ## Phase
+**First VPS run, 2026-12-01.** BIP runs on the VPS (API loopback :8000, HTTPS frontend :8443, sign-in required). First real provider answers: publicnode-eth and solana-public pass live smoke; Ethereum block collection and Solana wallet ingestion stored real data. **Ethereum wallet ingestion does not work keyless**: PublicNode refuses address-less `eth_getLogs` beyond one block, so runs end `partial` with nothing stored until a credentialed Ethereum provider is configured. solana-public rate-limits block collection (HTTP 429 after 6 slots). Details in `IMPLEMENTATION_LOG.md`.
+
+**First real model, 2026-12-01.** 150 verified account-type labels (75 Ethereum wallets, from `eth_getCode` at block 26534904) and `wallet-classifier-ethereum 1.0.0` (status `trained`, data_kind `real`, uncalibrated, low-confidence predictions only; test sample tiny). No Solana model. publicnode-eth now returns HTTP 403 for `eth_getLogs` from the VPS.
+
 **Keyed REST integrations, 2026-11-23 (ADR-059, Proposed; migration v25).** Owner instruction: build every subscription-based integration; the owner subscribes and enters keys.
 - **Built.** A guarded `SourceClient` (registry integration and host allow-list, daily cap, hardened transport, usage counting, redaction) with three integrations:
   - CoinGecko prices (keyless, demo or pro);
@@ -10,7 +14,8 @@ _Last updated: 2026-11-23 (setup from the web app; earlier: lake storage layer P
   - Dune saved-query results (paid).
 - **Interfaces.** `/sources*` routes (admin for anything that contacts a provider), the `price_refresh` and `dune_refresh` jobs, Setup entries, Setup "Check connection" for integrations, and a Data sources page.
 - **Tests.** `tests/sources/test_sources.py` (15). Five mutation checks: four were caught at once. The fifth (accepting an invalid price) survived until a NaN case was added. Plus `frontend/src/pages/sources.test.tsx` (3).
-- **Not built yet.** Bitquery, Moralis, Birdeye, Solscan, DefiLlama, GitHub, The Graph, Blockscout, Chainbase, Routescan and BigQuery; and Chainstack, dRPC, GetBlock and InfStones as RPC providers. No live call was made to any integration.
+- **BigQuery public Ethereum dataset** (2026-12-01, ADR-060 Proposed): fixed templates (token transfers, transactions per address, ≤31 days), dry-run gated with a per-query cap, a monthly byte budget kept in the database (schema v26) and `maximumBytesBilled`. Fake-transport tests only; it waits for the owner's Google Cloud service-account key.
+- **Not built yet.** Bitquery, Moralis, Birdeye, Solscan, DefiLlama, GitHub, The Graph, Blockscout, Chainbase and Routescan; and Chainstack, dRPC, GetBlock and InfStones as RPC providers. No live call was made to any integration.
 
 **Lake export, 2026-11-23 (ADR-055 addendum).**
 - **What.** `bip/storage/lake/export.py` copies stored transactions and transfers into Silver Parquet partitions (`silver/chain=/dataset=/date=`) in bounded batches past an id cursor. The cursor moves only after commit, so a replay is idempotent.
@@ -395,3 +400,5 @@ The registry lists nine more free or free-trial providers (chainstack, drpc, get
 - Orphaning trusts a single provider's canonical hash. Dashboard counters still count orphaned transactions.
 - Token-account history is bounded (5 accounts, 10 signatures each per run) and only the public Solana endpoint is declared to support `getTokenAccountsByOwner`.
 - Resource figures in `IMPLEMENTATION_LOG.md` come from this sandbox, not from the production VPS.
+- Since 2026-12-01 the VPS test deployment has 7 keyed providers configured (infura/ankr/alchemy/dwellir/blockpi for Ethereum; alchemy/validationcloud for Solana). All passed health checks, and one manual collection per chain succeeded through them. Scheduled collectors remain off. The production install (systemd, Caddy, `/etc/bip`) has not been done: it needs root.
+- Since 2026-12-01 NodeReal and dRPC (now `drpc-eth`, an RPC provider, 100-block log limit on Free) are also configured and healthy, so 9 keyed providers are set up in total.

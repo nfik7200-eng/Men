@@ -15,6 +15,7 @@ Conventions:
 from __future__ import annotations
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -32,7 +33,7 @@ from sqlalchemy import (
 
 from bip.db.types import UTCDateTime
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 metadata = MetaData(
     naming_convention={
@@ -1910,3 +1911,17 @@ token_prices = Table(
 it; a missing price is no row, never zero. Market context, never evidence of on-chain facts."""
 
 V25_TABLES = (source_records, token_prices)
+
+
+bigquery_usage = Table(
+    "bigquery_usage",
+    metadata,
+    Column("month", String(7), primary_key=True),
+    Column("bytes_processed", BigInteger, nullable=False),
+    Column("queries", Integer, nullable=False),
+    Column("updated_at", UTCDateTime, nullable=False),
+)
+"""BigQuery bytes BIP scanned per UTC month (``YYYY-MM``), by its own count. Enforces the
+owner's monthly scan budget across restarts; Google's own bill is the authority."""
+
+V26_TABLES = (bigquery_usage,)

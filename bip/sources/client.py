@@ -25,7 +25,7 @@ from bip.core.exceptions import BIPError
 from bip.providers.registry import ProviderSpec, Registry
 from bip.providers.state import ProviderStateStore
 from bip.rpc.transport import TransportError, TransportResponse
-from bip.security.secrets import redact_text, register_secret
+from bip.security.secrets import SecretError, read_secret, redact_text, register_secret
 
 
 class Transport(Protocol):
@@ -90,10 +90,19 @@ class SourceClient:
         spec = self.spec(provider_id)
         if spec.endpoint_env is None:
             return None
-        value = self.environ.get(spec.endpoint_env) or None
-        if value:
-            register_secret(value)
-        return value
+        name = spec.endpoint_env
+        if not self.environ.get(name) and not self.environ.get(f"{name}_FILE"):
+            return None
+        try:
+            secret = read_secret(name, self.environ)
+        except SecretError as exc:
+            raise SourceError("not_configured", str(exc)) from None
+        return secret.get_secret_value() if secret is not None else None
+
+    @staticmethod
+    def register(value: str) -> None:
+        """Mark a value (an access token) for redaction in logs and errors."""
+        register_secret(value)
 
     def require_key(self, provider_id: str) -> str:
         key = self.key(provider_id)
@@ -124,6 +133,18 @@ class SourceClient:
     ) -> SourceResponse:
         raw = json.dumps(body).encode()
         hdrs = {"Content-Type": "application/json", **(headers or {})}
+        return self._call(provider_id, "POST", url, None, hdrs, raw)
+
+    def post_form(
+        self,
+        provider_id: str,
+        url: str,
+        fields: Mapping[str, str],
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> SourceResponse:
+        raw = urlencode(fields).encode()
+        hdrs = {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})}
         return self._call(provider_id, "POST", url, None, hdrs, raw)
 
     def _call(

@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-208 routes in 20 groups.
+211 routes in 20 groups.
 
 ### auth
 
@@ -1153,6 +1153,9 @@ Body (`*` required): `value` *: boolean or integer or list of string or null or 
 | Method | Path | Role | Summary |
 |---|---|---|---|
 | GET | `/api/v1/sources` | viewer | Status |
+| GET | `/api/v1/sources/bigquery/usage` | viewer | Bigquery Usage |
+| POST | `/api/v1/sources/bigquery/{template}/{address}` | admin | Bigquery Query |
+| POST | `/api/v1/sources/bigquery/{template}/{address}/estimate` | admin | Bigquery Estimate: Dry run only: what the query would scan, and whether the budget allows it. Free. |
 | POST | `/api/v1/sources/dune/refresh` | admin | Dune Refresh |
 | POST | `/api/v1/sources/etherscan/contract/{address}` | admin | Etherscan Contract |
 | POST | `/api/v1/sources/etherscan/transactions/{address}` | admin | Etherscan Transactions |
@@ -1160,6 +1163,18 @@ Body (`*` required): `value` *: boolean or integer or list of string or null or 
 | POST | `/api/v1/sources/prices/refresh` | admin | Refresh Prices |
 | GET | `/api/v1/sources/records` | viewer | Records |
 | POST | `/api/v1/sources/{provider_id}/test` | admin | Test |
+
+<details><summary><code>POST /api/v1/sources/bigquery/{template}/{address}</code></summary>
+
+Parameters: `template` (path, required): string; `address` (path, required): string (len>=3, len<=100); `start` (query, required): string; `end` (query, required): string
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/bigquery/{template}/{address}/estimate</code></summary>
+
+Parameters: `template` (path, required): string; `address` (path, required): string (len>=3, len<=100); `start` (query, required): string; `end` (query, required): string
+
+</details>
 
 <details><summary><code>POST /api/v1/sources/etherscan/contract/{address}</code></summary>
 

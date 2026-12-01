@@ -684,6 +684,17 @@ class SourcesSettings(BaseModel):
     dune_max_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
     daily_request_cap: Annotated[int, Field(ge=1, le=1_000_000)] = 500
     """Requests BIP may send to each integration per UTC day (its own count)."""
+    bigquery_per_query_max_bytes: Annotated[int, Field(ge=10 * 1024**2, le=200 * 1024**3)] = (
+        10 * 1024**3
+    )
+    """A BigQuery query whose dry-run estimate exceeds this is refused; also sent to BigQuery as
+    ``maximumBytesBilled`` so it fails the job rather than scan more. Default 10 GiB."""
+    bigquery_monthly_max_bytes: Annotated[int, Field(ge=10 * 1024**2, le=1024**4)] = 512 * 1024**3
+    """Bytes BIP may scan per UTC month (its own count). Default 512 GiB: half the 1 TiB free
+    tier, leaving room for anything else on the same Google project."""
+    bigquery_max_days: Annotated[int, Field(ge=1, le=366)] = 31
+    """Longest date range one templated query may cover."""
+    bigquery_max_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
     timeout_s: Annotated[float, Field(gt=0, le=60)] = 20.0
     max_response_bytes: Annotated[int, Field(ge=10_000, le=20_000_000)] = 5_000_000
 

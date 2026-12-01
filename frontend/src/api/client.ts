@@ -1,5 +1,5 @@
 import { csrfToken, sessionEnded } from "../auth/session";
-import type { DiscoveryRunResult,
+import type { BigQueryEstimate, BigQueryResult, BigQueryUsage, DiscoveryRunResult,
   ContractInfo,
   ExplorerTxs,
   Prices,
@@ -299,6 +299,11 @@ export const api = {
     request<ExplorerTxs>(`/sources/etherscan/transactions/${enc(address)}?kind=${kind}`, { method: "POST" }),
   sourceRecords: (provider: string, kind: string) =>
     request<{ items: SourceRecord[] }>(`/sources/records?provider=${enc(provider)}&kind=${enc(kind)}`),
+  bigqueryUsage: () => request<BigQueryUsage>("/sources/bigquery/usage"),
+  bigqueryEstimate: (template: string, address: string, start: string, end: string) =>
+    request<BigQueryEstimate>(`/sources/bigquery/${enc(template)}/${enc(address)}/estimate?start=${enc(start)}&end=${enc(end)}`, { method: "POST" }),
+  bigqueryQuery: (template: string, address: string, start: string, end: string) =>
+    request<BigQueryResult>(`/sources/bigquery/${enc(template)}/${enc(address)}?start=${enc(start)}&end=${enc(end)}`, { method: "POST" }),
   refreshDune: () => request<{ queries: { query_id: number; ok: boolean; rows: number; error: string | null }[] }>("/sources/dune/refresh", { method: "POST" }),
   webFeeds: () => request<WebFeeds>("/web/feeds"),
   webItems: (feed?: string, limit = 50, offset = 0) =>

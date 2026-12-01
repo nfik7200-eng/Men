@@ -207,6 +207,22 @@ EDITABLE: tuple[EditableSetting, ...] = (
         "BIP stops calling an integration for the rest of the UTC day at this count.",
     ),
     EditableSetting(
+        "sources.bigquery_monthly_max_bytes",
+        _SOURCES,
+        "BigQuery monthly scan budget (bytes)",
+        "int",
+        "BIP refuses BigQuery queries once this many bytes were scanned this UTC month. The free "
+        "tier is 1 TiB (1099511627776); the default 549755813888 is half of it.",
+    ),
+    EditableSetting(
+        "sources.bigquery_per_query_max_bytes",
+        _SOURCES,
+        "BigQuery per-query limit (bytes)",
+        "int",
+        "A query estimated above this is refused, and BigQuery is told never to scan more. "
+        "Default 10737418240 (10 GiB).",
+    ),
+    EditableSetting(
         "workers.lake_export_enabled",
         _JOBS,
         "Export to the Parquet lake",

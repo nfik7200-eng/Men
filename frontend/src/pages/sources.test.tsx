@@ -46,4 +46,17 @@ describe("Data sources", () => {
     await user.click(screen.getByRole("button", { name: "Contract info" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("needs a key");
   });
+
+  it("estimates a BigQuery query before running it and keeps missing values missing", async () => {
+    const user = userEvent.setup();
+    installFakeBackend();
+    renderSources();
+    expect(await screen.findByText(/0\.000 GiB/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Address to look up"), "0x00000000000000000000000000000000000000aa");
+    await user.click(screen.getByRole("button", { name: "Estimate cost" }));
+    expect(await screen.findByText(/Would scan 2\.0 GiB\. Within your limits\./)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Run query" }));
+    expect(await screen.findByText(/1 row\(s\); scanned 2\.0 GiB/)).toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+  });
 });

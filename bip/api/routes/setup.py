@@ -21,6 +21,8 @@ from bip.config.store import env_sets, flatten, resolve_overrides, validate_over
 from bip.core.exceptions import ConfigurationError
 from bip.discovery.telegram import TOKEN_PATTERN
 from bip.providers.registry import resolve_endpoint
+from bip.sources.bigquery import parse_service_account
+from bip.sources.client import SourceError
 
 router = APIRouter(tags=["setup"])
 
@@ -68,13 +70,18 @@ def secret_catalog(ctx: AppContext) -> dict[str, SecretSpec]:
         if spec.endpoint_env is None:
             continue
         is_url = spec.endpoint_env.endswith("_URL")
+        is_bigquery = spec.integration == "bigquery"
         out[spec.endpoint_env] = SecretSpec(
             name=spec.endpoint_env,
             group="Providers",
             label=spec.name,
             applies="immediately",
             help=(
-                "The full endpoint URL from your provider dashboard (it usually contains the key)."
+                "Paste the whole JSON key file of a Google Cloud service account with the "
+                "BigQuery Job User role."
+                if is_bigquery
+                else "The full endpoint URL from your provider dashboard (it usually contains "
+                "the key)."
                 if is_url
                 else "The API key or token from your provider dashboard."
             ),
@@ -114,6 +121,12 @@ def _check_secret(ctx: AppContext, spec: SecretSpec, value: str) -> str | None:
     """A value-free reason the value cannot be used, or ``None``."""
     if spec.name == TELEGRAM_TOKEN:
         return None if TOKEN_PATTERN.match(value) else "not a Telegram bot token"
+    if spec.provider_id == "bigquery":
+        try:
+            parse_service_account(value)
+        except SourceError as exc:
+            return str(exc)
+        return None
     if any(c.isspace() for c in value):
         return "the value must not contain spaces"
     if spec.provider_id is not None and spec.name.endswith("_URL"):

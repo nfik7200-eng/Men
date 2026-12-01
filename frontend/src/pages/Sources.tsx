@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "../api/client";
-import type { ContractInfo, ExplorerTxs, SourceRecord } from "../api/types";
+import type { BigQueryEstimate, BigQueryResult, ContractInfo, ExplorerTxs, SourceRecord } from "../api/types";
 import { RoleHint } from "../auth/RoleHint";
 import { useCan } from "../auth/useAuth";
 import { DataTable } from "../components/DataTable";
@@ -235,18 +235,119 @@ function DuneResult({ record }: { record: SourceRecord }) {
   );
 }
 
+const gib = (n: number) => `${(n / 1024 ** 3).toFixed(n < 1024 ** 3 ? 3 : 1)} GiB`;
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+function BigQueryPanel() {
+  const usage = useApi(api.bigqueryUsage);
+  const can = useCan("POST", "/sources/bigquery/eth_transactions/0x0");
+  const today = new Date();
+  const [template, setTemplate] = useState("eth_token_transfers");
+  const [address, setAddress] = useState("");
+  const [start, setStart] = useState(isoDay(new Date(today.getTime() - 7 * 86_400_000)));
+  const [end, setEnd] = useState(isoDay(new Date(today.getTime() - 86_400_000)));
+  const [estimate, setEstimate] = useState<BigQueryEstimate | null>(null);
+  const [result, setResult] = useState<BigQueryResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const run = async (e: FormEvent, mode: "estimate" | "run") => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      if (mode === "estimate") {
+        setEstimate(await api.bigqueryEstimate(template, address.trim(), start, end));
+      } else {
+        setResult(await api.bigqueryQuery(template, address.trim(), start, end));
+        usage.reload();
+      }
+    } catch (err) {
+      setMsg(errText(err, "The query could not run."));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const rows = (result?.rows ?? []).slice(0, 100).map((r, i) => ({ ...r, __i: i }));
+  return (
+    <Panel title="BigQuery: public Ethereum dataset" aside={<RoleHint can={can} />}>
+      <p className="muted">
+        Fixed, read-only queries over Google&apos;s public Ethereum tables. Every query is estimated first (free) and refused if it would
+        exceed your limits. The free tier is 1 TiB of scanning a month; add a service account key on the <Link to="/setup">Setup</Link> page.
+      </p>
+      {usage.status === "ready" ? (
+        <p>
+          This month ({usage.data.month}): <strong>{gib(usage.data.bytes_processed)}</strong> of {gib(usage.data.monthly_max_bytes)} scanned in{" "}
+          {usage.data.queries} quer{usage.data.queries === 1 ? "y" : "ies"}; per-query limit {gib(usage.data.per_query_max_bytes)}, up to{" "}
+          {usage.data.max_days} days per query. <span className="muted">(BIP&apos;s own count; Google&apos;s console is the authority.)</span>
+        </p>
+      ) : null}
+      {usage.status === "error" ? <ErrorState error={usage.error} onRetry={usage.reload} /> : null}
+      <form className="stack" onSubmit={(e) => void run(e, "run")}>
+        <label>
+          Query{" "}
+          <select value={template} onChange={(e) => { setTemplate(e.target.value); setEstimate(null); }}>
+            {(usage.status === "ready" ? usage.data.templates : []).map((t) => (
+              <option key={t.name} value={t.name}>{t.title}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Address to look up{" "}
+          <input type="text" spellCheck={false} className="mono" value={address} placeholder="0x…" onChange={(e) => { setAddress(e.target.value); setEstimate(null); }} />
+        </label>
+        <label>
+          From <input type="date" value={start} onChange={(e) => { setStart(e.target.value); setEstimate(null); }} />
+        </label>
+        <label>
+          To <input type="date" value={end} onChange={(e) => { setEnd(e.target.value); setEstimate(null); }} />
+        </label>
+        <div>
+          <button type="button" className="btn btn-ghost" disabled={!can.allowed || busy || !address.trim()} onClick={(e) => void run(e, "estimate")}>
+            Estimate cost
+          </button>{" "}
+          <button type="submit" className="btn" disabled={!can.allowed || busy || !address.trim()} title={can.reason}>
+            {busy ? "Working…" : "Run query"}
+          </button>
+        </div>
+      </form>
+      {estimate ? (
+        <p role="status">
+          Would scan {gib(estimate.estimated_bytes)}. {estimate.allowed ? "Within your limits." : estimate.reason}
+        </p>
+      ) : null}
+      {msg ? <p role="status">{msg}</p> : null}
+      {result ? (
+        <section className="stack" aria-label="BigQuery result">
+          <p className="muted">
+            {result.rows.length} row(s){result.complete ? "" : ` of ${result.total_rows ?? "more"}: result truncated`}; scanned{" "}
+            {gib(result.counted_bytes)}{result.cache_hit ? " (cached, free)" : ""}. Source: {result.dataset}. {NOTE}
+          </p>
+          <DataTable
+            caption="BigQuery rows"
+            rows={rows}
+            rowKey={(r) => String(r.__i)}
+            empty="No rows in this range."
+            columns={result.columns.slice(0, 8).map((c, i) => ({ key: c, header: c, priority: i < 3 ? 1 : 2, render: (r: Record<string, unknown>) => <span className="mono wrap-any">{r[c] === null || r[c] === undefined ? "—" : String(r[c])}</span> }))}
+          />
+        </section>
+      ) : null}
+    </Panel>
+  );
+}
+
 export default function Sources() {
   return (
     <>
       <PageHeader
         title="Data sources"
-        lede="Prices, explorer lookups and query results from the keyed providers you set up. Everything here is what a provider reported, not independently verified."
+        lede="Prices, explorer lookups, BigQuery and query results from the keyed providers you set up. Everything here is what a provider reported, not independently verified."
       />
       <div className="stack">
         <Integrations />
         <PricesPanel />
         <EtherscanPanel />
         <DunePanel />
+        <BigQueryPanel />
       </div>
     </>
   );

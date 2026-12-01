@@ -1785,3 +1785,51 @@ $ gitleaks dir . / git --staged  -> no leaks found
 - `ankr-sol` set to `archive = "no"` (facts: ledger keeps about 16 hours of history).
 
 - Checks: ruff "All checks passed!"; pyright "0 errors, 0 warnings, 0 informations"; pytest tests/stage2 "137 passed in 139.20s (0:02:19)".
+
+## 2026-12-01 — First run on the VPS and first live provider responses
+
+**Setup (no repo code changed).** `uv` 0.13.10 installed to `~/.local/bin` (user only); `uv sync --locked`, `npm ci`. Local `.env` from `.env.example` with `BIP_AUTH__MODE=required`, CORS origins for the phone URL, scheduler and backup job on, every provider-quota job off. API on 127.0.0.1:8000; built frontend served by `vite preview` over HTTPS (self-signed) on 0.0.0.0:8443 via a wrapper config outside the repo (`~/bip-run/`). Measured disk: 290 GB, 3% used (CLAUDE.md §3 says ~94% of 145 GB: out of date).
+
+**Fix.** `.env.example` set `BIP_COLLECTOR__MAX_RECEIPTS_PER_RUN=60`, which the collector validator rejects (20 + 1 + 60 + feed reserve = 158 > 150), so the API refused to start from the template. Set to 40 (the code default).
+
+**Checks.** ruff "All checks passed!"; pyright "0 errors, 0 warnings, 0 informations"; pytest "1424 passed in 1359.14s (0:22:39)"; ESLint and tsc clean; Vitest "312 passed (312)"; `npm run build` succeeded. `make e2e` not run.
+
+**Live network (first real provider answers).**
+- `live_smoke`: publicnode-eth ok (chain id 0x1, head 26534533); solana-public ok (genesis hash matches, health ok, head slot 476124368).
+- `probe`: event_logs / erc20 / erc721 transfer logs supported on publicnode-eth for a single block.
+- **Finding:** publicnode-eth refuses address-less `eth_getLogs` over more than one block ("Please specify an address in your request…", classified `range_too_large`; 1 block ok, 10 and 100 refused). Ethereum wallet ingestion uses topic-only Transfer queries, so with PublicNode as the only keyless Ethereum provider it splits to single blocks and ends `partial` with `budget_exhausted` and nothing stored. Ethereum wallet history needs a credentialed provider.
+- `POST /discovery/collect/ethereum`: succeeded, 20 finalized blocks, 111 calls, 7 contract creations, 26 large transfers, 512 new tokens.
+- `POST /discovery/collect/solana`: partial after 6 slots, HTTP 429 from solana-public (handled, no gap recorded).
+- Solana wallet ingestion (USDC mint, limit 5): partial, 15 transactions, 9 transfers stored; `getTokenAccountsByOwner` refused for a mint address ("unrecognized Token program id").
+- Local jobs: discovery 57 new signals; relationships 38 new; backup written and verified.
+
+## 2026-12-01 — First real labels and first real (non-synthetic) model
+
+**Labels (account type only, verified on-chain).** 168 of 185 stored Ethereum addresses passed the feature-completeness filter (computed locally). The first 80 were checked with `eth_getCode` at finalized block 26534904 through BIP's router (82 calls, publicnode-eth): 63 EOA, 12 contract, 5 EIP-7702 delegated EOAs (left unlabelled). Imported 150 labels via `POST /ml/labels` (batches of 50; one 71 KB request exceeded the 64 KiB body limit and stored nothing): `smart_contract` and `externally_owned_account`, true/false per address, status `verified`, source `chain_state:eth_getCode`, source_ref = provider, block number and hash. No owner, operator or identity is implied. No label review was added (left to the owner).
+
+**Training.** `POST /ml/training-runs {"chain":"ethereum","source":"stored_labels"}`: succeeded, `wallet-classifier-ethereum 1.0.0`, status `trained`, data_kind `real`, 75 wallets, 0 dropped by filters, split by wallet 45/15/15 (out-of-time), dataset `79bb085c…`. Uncalibrated (<10 positives per split), so no validated thresholds; predictions are `low_confidence` only.
+- Test split: externally_owned_account precision 1.00, recall 0.64 (tp 9, fn 5, tn 1); smart_contract precision 0.17, recall 1.00 (tp 1, fp 5, tn 9; one positive only). Small sample: not a real-world accuracy figure.
+- Classification in the running app: wallets with ≥3 observed transactions get model scores (e.g. EOA 0.88/0.89, contract 0.69), all labelled uncalibrated low confidence; wallets with fewer abstain. These wallets were in the training data.
+- Observation: modelled account-type labels are returned under `behavioural_roles`, not `account_type`.
+
+**Provider behaviour.** After ~6 collector runs publicnode-eth answered `eth_getLogs` with HTTP 403; collection was stopped. `/system/health` now reports `degraded` / `no_healthy_provider`.
+
+## 2026-12-01 — Owner-supplied keyed providers configured and tried live on the VPS
+
+- Owner supplied keys for infura-eth, ankr-eth, alchemy-eth, dwellir-eth, blockpi-eth, alchemy-sol and validationcloud-sol. They are set only in the gitignored `.env` (0600) and in `~/bip-run/bip.env.production` (0600, outside the repo; ready for root to install as `/etc/bip/bip.env`). No key is in git.
+- One direct `eth_blockNumber`/`getSlot` request per key, then `POST /api/v1/providers/{id}/health-check` on each through the running API: all 7 `ok`. Ethereum providers reported network `0x1`, head block 26535384; Solana providers reported the mainnet genesis hash, head slot ~476172510. Latency 496–864 ms.
+- One capped manual collection per chain:
+  - Ethereum (router picked ankr-eth): 18 blocks (26534510–26534527), 78 RPC calls, 5353 transactions seen, 3 contract creations stored, 430 tokens seen (132 new). Status `partial`: block 26534528 hit the per-run receipt cap and resumes next run.
+  - Solana (router picked alchemy-sol): 10 finalized slots, 11 RPC calls, 2840 transactions seen, nothing above the storage thresholds. A gap (slots 476126489–476172651) was recorded because the previous run was beyond `max_lag_slots`.
+- Background collectors are still disabled. No code changes.
+- Free-tier `eth_getLogs` check (one 2,000-block, address-filtered Transfer query per provider, 2026-12-01): infura-eth and ankr-eth accepted; blockpi-eth refused above 1,024 blocks (BIP's 500-block chunks fit); alchemy-eth refused ("Free tier … up to a 10 block range"); dwellir-eth returned a non-JSON body (registry: `eth_getLogs` not on Free).
+- First Ethereum wallet ingestion that stored data: `POST /ingestion/wallet/ethereum/{addr}?limit=20` → `succeeded`, router picked ankr-eth, 27 RPC calls, 5 transactions and 5 transfers stored. The keyless-provider blocker no longer applies once a free Ankr or Infura key is set.
+
+## 2026-12-01 — NodeReal and dRPC Ethereum keys; BigQuery public Ethereum dataset integration (ADR-060, Proposed)
+
+- **NodeReal** (`nodereal-eth`, existing adapter) and **dRPC** keys added to the private `.env` and `~/bip-run/bip.env.production`. dRPC was a catalogue-only entry; it is now `drpc-eth`, an `evm-jsonrpc` Ethereum provider (hosts `lb.drpc.live`, `lb.drpc.org`; env `BIP_PROVIDER_DRPC_ETH_URL`; `archive = "no"`). Health checks through the API: both `ok`, network `0x1`, head 26535742. A 2,000-block address-filtered `eth_getLogs`: NodeReal accepted; dRPC refused ("ranges over 100 blocks are not supported on free plan"), so `max_log_block_range = 100` is recorded for it.
+- **BigQuery** (`bip/sources/bigquery.py`): service-account sign-in (RS256 JWT, new dependency `cryptography` 49.0.0); fixed templates `eth_token_transfers` and `eth_transactions` over `bigquery-public-data.crypto_ethereum`, with inputs as named query parameters; a free dry run first; refusal above the per-query cap (10 GiB) or the monthly budget (512 GiB); `maximumBytesBilled` on every real job; job polling (at most 3 polls); a `complete: false` flag when results are truncated; INT64 timestamps converted to ISO, numeric values kept as strings, missing values kept as `None`.
+- Monthly byte ledger: table `bigquery_usage`, schema v26. Routes: `GET /sources/bigquery/usage`; `POST /sources/bigquery/{template}/{address}/estimate` (dry run only); `POST /sources/bigquery/{template}/{address}`; plus the generic `POST /sources/bigquery/test`. Results go to `source_records` as provider-reported observations.
+- Setup page: `BIP_PROVIDER_GCP_SERVICE_ACCOUNT` (replaces the unused `BIP_PROVIDER_GCP_PROJECT`) accepts a pasted service-account JSON and validates it without echoing it; `_FILE` also works. Two budget settings are editable. The Sources page has a BigQuery panel (estimate, run, monthly usage).
+- Tests: `tests/sources/test_bigquery.py` (22 tests: key parsing, JWT verified with the public key, input validation, parameter binding, dry-run gate, per-query and monthly refusals across a restart, polling, truncation, timeout counting, token reuse and redaction, `_FILE` key, API) and a Setup key test. Frontend: a BigQuery panel test. `ruff check` clean; `uv run pyright` 0 errors; frontend `tsc`, `eslint`, `vitest` 313/313 passed, `vite build` ok.
+- Not done: no live BigQuery call (the owner has not created a Google Cloud service account yet); the Solana dataset; bulk backfill into Bronze/Silver.

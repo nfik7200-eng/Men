@@ -1641,3 +1641,15 @@ export type ExplorerTxs = ProviderReported & { items: ExplorerTx[]; kind: string
 export type SourceRecord = ProviderReported & {
   provider_id: string; kind: string; subject: string; payload: unknown; content_sha256: string; request_id: string; fetched_at: string; attribution: string | null;
 };
+
+export type BigQueryTemplate = { name: string; title: string; dataset: string };
+export type BigQueryUsage = {
+  month: string; bytes_processed: number; queries: number; monthly_max_bytes: number; per_query_max_bytes: number;
+  bytes_left: number; max_days: number; templates: BigQueryTemplate[]; basis: string;
+};
+export type BigQueryEstimate = { template: string; subject: string; estimated_bytes: number; allowed: boolean; reason: string | null; bytes_left: number };
+export type BigQueryResult = ProviderReported & {
+  template: string; dataset: string; address: string; start: string; end: string; job_id: string | null; cache_hit: boolean | null;
+  bytes_processed: number | null; bytes_billed: number | null; total_rows: number | null; complete: boolean;
+  columns: string[]; rows: Record<string, unknown>[]; estimated_bytes: number; counted_bytes: number;
+};

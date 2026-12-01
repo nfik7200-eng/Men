@@ -42,7 +42,7 @@ Validation Cloud, Ankr, Alchemy, Helius, Chainbase, Routescan, The Graph, Birdey
 | 21 | CoinGecko (`coingecko`) | https://docs.coingecko.com/ | Demo: 10,000 calls/month, 100 calls/min, attribution required | Not stated | `BIP_PROVIDER_COINGECKO_KEY` | Bare key | Catalogue |
 | 22 | Solscan (`solscan`) | https://docs.solscan.io/ | A free Level 1 key exists; limits unverified | Not stated | `BIP_PROVIDER_SOLSCAN_KEY` | Bare key | Catalogue |
 | 23 | GitHub (`github`) | https://docs.github.com/en/rest | 5,000 requests/h with a token (60/h without) | No | `BIP_PROVIDER_GITHUB_TOKEN` | Personal access token | Catalogue |
-| 24 | Google BigQuery sandbox (`bigquery`) | https://cloud.google.com/bigquery/docs/sandbox | 1 TiB of queries/month; sandbox needs no billing account | No (sandbox) | `BIP_PROVIDER_GCP_PROJECT` | Project id | Catalogue |
+| 24 | Google BigQuery sandbox (`bigquery`) | https://cloud.google.com/bigquery/docs/sandbox | 1 TiB of queries/month; sandbox needs no billing account | No (sandbox) | `BIP_PROVIDER_GCP_SERVICE_ACCOUNT` (or `_FILE`) | Service account JSON key (role BigQuery Job User) | Integration (Ethereum templates) |
 
 Keyless and needing nothing from you: `publicnode-eth`, `solana-public`, `defillama`, `old-faithful`. `publicnode-sol` is keyless but has no built-in host: set `BIP_PROVIDER_PUBLICNODE_SOL_URL` only after confirming the hostname on publicnode.com, and note its terms forbid bulk extraction.
 

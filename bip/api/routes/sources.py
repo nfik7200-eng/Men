@@ -1,4 +1,4 @@
-"""Keyed REST integrations: status, tests, prices, Etherscan lookups, Dune results.
+"""Keyed REST integrations: status, tests, prices, Etherscan lookups, Dune and BigQuery results.
 
 Reads of stored results are open to viewers. Anything that contacts a provider (tests, refreshes,
 lookups) is a POST and therefore admin-only under ``bip.api.access`` (it spends the owner's quota).
@@ -6,6 +6,7 @@ lookups) is a POST and therefore admin-only under ``bip.api.access`` (it spends 
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Path, Query
@@ -24,7 +25,10 @@ _STATUS = {
     "invalid_input": 422,
     "cap_reached": 429,
     "busy": 409,
+    "budget_exceeded": 429,
+    "timeout": 504,
 }
+TemplateP = Annotated[str, Path(pattern=r"^[a-z_]{3,40}$")]
 
 
 def _svc(ctx: AppContext) -> SourcesService:
@@ -100,3 +104,37 @@ def dune_refresh(ctx: WritableContext) -> Any:
     if not ctx.settings.sources.dune_query_ids:
         return error_response(409, "no_queries", "add saved Dune query ids on the Setup page")
     return _svc(ctx).refresh_dune()
+
+
+@router.get("/bigquery/usage")
+def bigquery_usage(ctx: Context) -> dict[str, Any]:
+    return _svc(ctx).bigquery_usage()
+
+
+@router.post("/bigquery/{template}/{address}/estimate", response_model=None)
+def bigquery_estimate(
+    ctx: WritableContext,
+    template: TemplateP,
+    address: AddressP,
+    start: Annotated[date, Query()],
+    end: Annotated[date, Query()],
+) -> Any:
+    """Dry run only: what the query would scan, and whether the budget allows it. Free."""
+    try:
+        return _svc(ctx).bigquery_estimate(template, address, start, end)
+    except SourceError as exc:
+        return _err(exc)
+
+
+@router.post("/bigquery/{template}/{address}", response_model=None)
+def bigquery_query(
+    ctx: WritableContext,
+    template: TemplateP,
+    address: AddressP,
+    start: Annotated[date, Query()],
+    end: Annotated[date, Query()],
+) -> Any:
+    try:
+        return _svc(ctx).bigquery_query(template, address, start, end)
+    except SourceError as exc:
+        return _err(exc)

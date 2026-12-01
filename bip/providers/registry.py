@@ -136,7 +136,16 @@ class ProviderSpec(BaseModel):
     sources: tuple[str, ...] = ()
     notes: Annotated[str, Field(max_length=600)] | None = None
     integration: (
-        Literal["coingecko", "etherscan", "dune", "moralis", "bitquery", "birdeye", "solscan"]
+        Literal[
+            "coingecko",
+            "etherscan",
+            "dune",
+            "moralis",
+            "bitquery",
+            "birdeye",
+            "solscan",
+            "bigquery",
+        ]
         | None
     ) = None
     """A keyed REST integration in ``bip.sources`` (not an RPC adapter: ``protocol`` stays

@@ -876,3 +876,17 @@ The Stage 3 verification audit found three correctness problems.
 - **UI and jobs.** A Data sources page, Setup entries (keys, plan, tokens, query ids, cap, job switches) and the `price_refresh` and `dune_refresh` jobs (off by default).
 
 **Consequences.** More integrations (Bitquery, Moralis, Birdeye, Solscan, DefiLlama, GitHub, The Graph, Blockscout, Chainbase, Routescan, BigQuery, and Chainstack, dRPC, GetBlock and InfStones as RPC providers) follow the same pattern and are not built yet. Approval of this ADR is pending with the owner.
+
+## ADR-060 BigQuery public Ethereum dataset through fixed, budget-gated templates; `cryptography` for service-account sign-in (Proposed; owner instruction 2026-12-01, roadmap Stage 10, part)
+
+**Context.** The owner asked to add Google's public Ethereum dataset on the BigQuery free tier (1 TiB of query scanning per month) as a free bulk-history source. `bip/acquisition/bigquery.py` had an in-memory budget gate but no client. BigQuery's REST API needs an OAuth access token, and a service-account token needs an RS256-signed JWT, which the standard library cannot produce.
+
+**Decision.**
+- New integration `bigquery` in `bip/sources/bigquery.py` behind the guarded `SourceClient` (host allow-list: `oauth2.googleapis.com`, `bigquery.googleapis.com`; daily request cap; hardened transport).
+- Only fixed templates run: `eth_token_transfers` and `eth_transactions` over `bigquery-public-data.crypto_ethereum`, for one address and a date range of at most `bigquery_max_days` (31). Inputs are named query parameters; no caller-supplied SQL.
+- Cost guards: free dry run first. Refuse above `bigquery_per_query_max_bytes` (10 GiB) or above what is left of `bigquery_monthly_max_bytes` (512 GiB, half the free tier). Send `maximumBytesBilled` so BigQuery fails a job instead of over-scanning. Count bytes per UTC month in a new table `bigquery_usage` (migration v26), so restarts do not reset the count. A failed or timed-out job counts its estimate.
+- The credential is a service-account JSON key in `BIP_PROVIDER_GCP_SERVICE_ACCOUNT` (Setup page, validated without echoing) or `..._FILE`. It replaces the unused `BIP_PROVIDER_GCP_PROJECT`; the project id comes from the key.
+- New runtime dependency `cryptography` (PyCA) to sign the JWT. The alternative, `google-cloud-bigquery` plus `google-auth`, is heavier and pulls gRPC and more transitive packages.
+- Results are stored in `source_records` as provider-reported observations, with job id, bytes, the response hash and a `complete` flag for truncated results.
+
+**Consequences.** Free, bounded wallet history from BigQuery once the owner creates a Google Cloud project (sandbox, no billing account) and a service account with the BigQuery Job User role. In the sandbox the worst case is exhausting the monthly free quota, not a bill. BIP's byte count is its own; Google's console is authoritative. Not done: the Solana dataset, bulk backfill into Bronze/Silver, and scheduled queries. The older unwired `bip/acquisition/bigquery.py` remains.

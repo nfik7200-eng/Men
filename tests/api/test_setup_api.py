@@ -98,6 +98,41 @@ def test_a_malformed_telegram_token_is_refused(client: TestClient) -> None:
     assert "not-a-token" not in r.text
 
 
+def test_a_bigquery_service_account_key_is_validated_and_never_echoed(client: TestClient) -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    name = "BIP_PROVIDER_GCP_SERVICE_ACCOUNT"
+    pem = (
+        rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        .private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        .decode()
+    )
+    key = {
+        "type": "service_account",
+        "project_id": "bip-test-project",
+        "private_key": pem,
+        "client_email": "reader@bip-test-project.iam.gserviceaccount.com",
+    }
+    bad = client.post(
+        f"{API}/setup/secrets/{name}", json={"value": json.dumps({**key, "type": "x"})}
+    )
+    assert bad.status_code == 422
+    assert "not a service account" in bad.json()["error"]["message"]
+    assert "PRIVATE KEY" not in bad.text
+    good = client.post(f"{API}/setup/secrets/{name}", json={"value": json.dumps(key, indent=2)})
+    assert good.status_code == 200, good.text
+    body = client.get(f"{API}/setup")
+    assert "PRIVATE KEY" not in body.text
+    entry = secret(body.json(), name)
+    assert entry["set"] is True
+    assert "service account" in entry["help"]
+
+
 def test_unknown_secret_names_are_not_found(client: TestClient) -> None:
     r = client.post(f"{API}/setup/secrets/BIP_SOMETHING_ELSE", json={"value": "x" * 20})
     assert r.status_code == 404
