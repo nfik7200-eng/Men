@@ -17,7 +17,7 @@ const urlOf = (input: RequestInfo | URL): string =>
   typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
 /** Install the fake backend, then rewrite the summary and optionally fail chosen paths. */
-function backend(opts: { summary?: (s: Json) => Json; fail?: string[] } = {}) {
+function backend(opts: { summary?: (s: Json) => Json; fail?: string[]; health?: Json; unread?: number } = {}) {
   const { fetchMock } = installFakeBackend();
   const base = fetchMock.getMockImplementation();
   if (!base) throw new Error("fake backend has no implementation");
@@ -28,7 +28,16 @@ function backend(opts: { summary?: (s: Json) => Json; fail?: string[] } = {}) {
         status: 500,
         headers: { "Content-Type": "application/json" },
       });
+    if (opts.unread !== undefined && url.includes("/alerts?"))
+      return new Response(JSON.stringify({ data_origin: "stored_observations", total: opts.unread, unread: opts.unread, limit: 1, offset: 0, items: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     const res = await base(input, init);
+    if (opts.health && url.endsWith("/health")) {
+      const body = (await res.json()) as Json;
+      return new Response(JSON.stringify({ ...body, ...opts.health }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
     if (opts.summary && url.endsWith("/dashboard/summary")) {
       const body = (await res.json()) as Json;
       return new Response(JSON.stringify(opts.summary(body)), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -57,15 +66,51 @@ describe("overview", () => {
     renderAt("/");
     const attention = await region("Needs attention");
     expect(await within(attention).findByText("2 providers unavailable")).toBeInTheDocument();
-    const links = within(attention).getAllByRole("link", { name: "Providers" });
-    expect(links[0]).toHaveAttribute("href", "/providers");
+    const link = within(attention).getByRole("link", { name: "Providers: 2 providers unavailable" });
+    expect(link).toHaveAttribute("href", "/providers");
+    expect(link).toHaveTextContent(/^Providers$/);
   });
 
   it("says when nothing needs attention", async () => {
-    backend({ summary: quiet });
+    backend({ summary: quiet, unread: 0 });
     renderAt("/");
     const attention = await region("Needs attention");
     expect(await within(attention).findByText("Nothing needs attention.")).toBeInTheDocument();
+  });
+
+  it("does not claim all-clear when the health check fails", async () => {
+    backend({ summary: quiet, unread: 0, fail: ["/health"] });
+    renderAt("/");
+    const attention = await region("Needs attention");
+    expect(await within(attention).findByText("Health check unavailable")).toBeInTheDocument();
+    expect(within(attention).queryByText("Nothing needs attention.")).toBeNull();
+  });
+
+  it("does not claim all-clear when the alert count fails", async () => {
+    backend({ summary: quiet, fail: ["/alerts?unread=true&limit=1"] });
+    renderAt("/");
+    const attention = await region("Needs attention");
+    expect(await within(attention).findByText("Alert count unavailable")).toBeInTheDocument();
+    expect(within(attention).queryByText("Nothing needs attention.")).toBeNull();
+  });
+
+  it("lists unread alerts with a link to Alerts", async () => {
+    backend({ summary: quiet, unread: 3 });
+    renderAt("/");
+    const attention = await region("Needs attention");
+    expect(await within(attention).findByText("3 unread alerts")).toBeInTheDocument();
+    expect(within(attention).getByRole("link", { name: "Alerts: 3 unread alerts" })).toHaveAttribute("href", "/alerts");
+  });
+
+  it("still lists health and alert items when the summary fails", async () => {
+    backend({ fail: ["/dashboard/summary"], health: { database: "unavailable" }, unread: 1 });
+    renderAt("/");
+    const attention = await region("Needs attention");
+    expect(await within(attention).findByText("Database unavailable")).toBeInTheDocument();
+    expect(within(attention).getByText("1 unread alert")).toBeInTheDocument();
+    expect(within(attention).getByText("Request failed")).toBeInTheDocument();
+    expect(within(attention).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(within(attention).queryByText("Nothing needs attention.")).toBeNull();
   });
 
   it("renders attention when intel fails", async () => {

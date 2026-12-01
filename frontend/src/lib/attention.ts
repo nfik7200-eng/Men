@@ -22,12 +22,11 @@ const plural = (n: number, noun: string): string => `${fmtInt(n)} ${noun}${n ===
  * Sorted bad, warn, info; rule order is kept inside each tone.
  */
 export function deriveAttention(input: {
-  summary: DashboardSummary;
+  summary: DashboardSummary | null;
   health: Health | null;
   unreadAlerts: number | null;
 }): AttentionItem[] {
   const { summary, health, unreadAlerts } = input;
-  const { providers, ingestion } = summary;
   const items: AttentionItem[] = [];
   const add = (id: string, tone: Tone, text: string, to: string, action: string) =>
     items.push({ id, tone, text, to, action });
@@ -38,6 +37,20 @@ export function deriveAttention(input: {
       add("writes", "bad", "Storage writes refused", "/system", "System");
     }
   }
+  if (summary !== null) addSummaryRules(summary, add);
+  if (unreadAlerts !== null && unreadAlerts > 0) {
+    add("alerts", "info", plural(unreadAlerts, "unread alert"), "/alerts", "Alerts");
+  }
+
+  // Array.prototype.sort is stable, so rule order survives within a tone.
+  return items.sort((a, b) => TONE_RANK[a.tone] - TONE_RANK[b.tone]);
+}
+
+function addSummaryRules(
+  summary: DashboardSummary,
+  add: (id: string, tone: Tone, text: string, to: string, action: string) => void,
+): void {
+  const { providers, ingestion } = summary;
   if (providers.rpc_providers > 0 && providers.healthy === 0) {
     add("no-rpc", "bad", "No healthy RPC provider", "/providers", "Providers");
   }
@@ -57,10 +70,4 @@ export function deriveAttention(input: {
   if (badRuns > 0) {
     add("runs", "warn", `${plural(badRuns, "ingestion run")} ended partial or failed`, "/system", "System");
   }
-  if (unreadAlerts !== null && unreadAlerts > 0) {
-    add("alerts", "info", plural(unreadAlerts, "unread alert"), "/alerts", "Alerts");
-  }
-
-  // Array.prototype.sort is stable, so rule order survives within a tone.
-  return items.sort((a, b) => TONE_RANK[a.tone] - TONE_RANK[b.tone]);
 }

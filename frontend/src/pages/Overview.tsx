@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { ChainStatus, DashboardSummary, Health, IntelStatus } from "../api/types";
+import type { AlertPage, ChainStatus, DashboardSummary, Health, IntelStatus } from "../api/types";
 import { BarChart, StackedBar, type Segment } from "../charts";
 import { DataOriginBanner } from "../components/intel";
 import { EmptyState, ErrorState, Figures, Loading, PageHeader, Panel, Pill, type Tone } from "../components/ui";
@@ -31,34 +31,54 @@ const sentence = (s: string): string => {
 
 const RUN_TONE: Record<string, Tone> = { completed: "ok", running: "info", queued: "idle", partial: "warn", failed: "bad" };
 
-function AttentionList({ summary, health, unreadAlerts }: {
+function AttentionList({ summary, health, alerts }: {
   summary: Loaded<DashboardSummary>;
   health: Loaded<Health>;
-  unreadAlerts: number | null;
+  alerts: Loaded<AlertPage>;
 }) {
-  const ready = summary.status === "ready" && health.status !== "loading";
-  const items = ready
-    ? deriveAttention({ summary: summary.data, health: health.status === "ready" ? health.data : null, unreadAlerts })
+  // Wait for every input: an all-clear must never flash before health or alerts arrive.
+  const settled = summary.status !== "loading" && health.status !== "loading" && alerts.status !== "loading";
+  const items = settled
+    ? deriveAttention({
+        summary: summary.status === "ready" ? summary.data : null,
+        health: health.status === "ready" ? health.data : null,
+        unreadAlerts: alerts.status === "ready" ? alerts.data.unread : null,
+      })
+    : [];
+  const allChecked = summary.status === "ready" && health.status === "ready" && alerts.status === "ready";
+  const unchecked = settled
+    ? [health.status === "error" ? "Health check unavailable" : null, alerts.status === "error" ? "Alert count unavailable" : null].filter(
+        (n): n is string => n !== null,
+      )
     : [];
   return (
     <section className="attention" aria-labelledby="attention-heading">
       <div className="attention-head">
         <h2 id="attention-heading">Needs attention</h2>
-        {ready && items.length > 0 ? <span className="attention-count">{fmtInt(items.length)}</span> : null}
+        {items.length > 0 ? <span className="attention-count">{fmtInt(items.length)}</span> : null}
       </div>
-      {summary.status === "error" ? <ErrorState error={summary.error} onRetry={summary.reload} /> : null}
-      {summary.status !== "error" && !ready ? <Loading label="Checking what needs attention…" /> : null}
-      {ready && items.length === 0 ? <p className="attention-clear">Nothing needs attention.</p> : null}
+      {!settled ? <Loading label="Checking what needs attention…" /> : null}
+      {settled && summary.status === "error" ? <ErrorState error={summary.error} onRetry={summary.reload} /> : null}
       {items.length > 0 ? (
         <ul className="attention-list">
           {items.map((item) => (
             <li key={item.id} className={`attention-row attention-${item.tone}`}>
               <span className="attention-text">{item.text}</span>
-              <Link to={item.to}>{item.action}</Link>
+              <Link to={item.to} aria-label={`${item.action}: ${item.text}`}>
+                {item.action}
+              </Link>
             </li>
           ))}
         </ul>
       ) : null}
+      {unchecked.length > 0 ? (
+        <ul className="attention-unchecked">
+          {unchecked.map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+      ) : null}
+      {allChecked && items.length === 0 ? <p className="attention-clear">Nothing needs attention.</p> : null}
     </section>
   );
 }
@@ -142,7 +162,6 @@ export default function Overview() {
   const summary = useApi(api.summary);
   const intel = useApi(api.intelStatus);
   const alerts = useApi(() => api.alerts({ unread: true, limit: 1 }));
-  const unreadAlerts = alerts.status === "ready" ? alerts.data.unread : null;
 
   return (
     <>
@@ -152,7 +171,7 @@ export default function Overview() {
           health.status === "ready" ? <span className="muted mono">Checked {fmtTime(health.data.timestamp)}</span> : undefined
         }
       />
-      <AttentionList summary={summary} health={health} unreadAlerts={unreadAlerts} />
+      <AttentionList summary={summary} health={health} alerts={alerts} />
 
       <div className="grid grid-3 overview-bands">
         {summary.status === "ready" ? summary.data.chains.map((c) => <ChainBand key={c.chain} c={c} />) : null}

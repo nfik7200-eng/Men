@@ -64,7 +64,7 @@ const okHealth: Health = {
 };
 
 const run = (
-  summary: DashboardSummary,
+  summary: DashboardSummary | null,
   health: Health | null = okHealth,
   unreadAlerts: number | null = 0,
 ) => deriveAttention({ summary, health, unreadAlerts });
@@ -191,5 +191,17 @@ describe("deriveAttention", () => {
 
   it("uses the singular for one", () => {
     expect(run(base(), okHealth, 1)[0]?.text).toBe("1 unread alert");
+  });
+
+  it("summary null: skips summary rules but still fires health and alert rules", () => {
+    const out = run(null, { ...okHealth, database: "unavailable" }, 2);
+    expect(out).toEqual([
+      { id: "db", tone: "bad", text: "Database unavailable", to: "/system", action: "System" },
+      { id: "alerts", tone: "info", text: "2 unread alerts", to: "/alerts", action: "Alerts" },
+    ]);
+  });
+
+  it("summary null with nothing else: empty", () => {
+    expect(run(null, okHealth, 0)).toEqual([]);
   });
 });
