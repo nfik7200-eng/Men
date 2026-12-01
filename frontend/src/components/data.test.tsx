@@ -104,4 +104,14 @@ describe("Figures", () => {
     expect(screen.getByText("Not started: the cursor is not set")).toBeInTheDocument();
     expect(screen.queryByText("Not retrieved")).toBeNull();
   });
+  it("shows the hint under a present value", () => {
+    render(<Figures label="Held" items={[{ label: "Wallets", value: 5, hint: "since January" }]} />);
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(screen.getByText("since January")).toBeInTheDocument();
+  });
+  it("renders a real zero as 0, not as missing", () => {
+    render(<Figures label="Held" items={[{ label: "Wallets", value: 0 }]} />);
+    expect(screen.getByText("0")).toBeInTheDocument();
+    expect(screen.queryByText("Not retrieved")).toBeNull();
+  });
 });
