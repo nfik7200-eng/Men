@@ -15,7 +15,7 @@ export function BarChart({ label, bars, unit }: { label: string; bars: Segment[]
       ) : (
         <div data-chart aria-hidden="true" className="chart-bars">
           <ResponsiveContainer width="100%" height={HEIGHT} initialDimension={{ width: CHART_WIDTH_FALLBACK, height: HEIGHT }}>
-            <RBarChart data={drawn} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
+            <RBarChart accessibilityLayer={false} data={drawn} margin={{ top: 4, right: 0, bottom: 0, left: 0 }}>
               <XAxis dataKey="label" tickLine={false} axisLine={false} className="chart-axis" />
               <YAxis hide allowDecimals={false} />
               <Bar dataKey="value" isAnimationActive={!reduced}>

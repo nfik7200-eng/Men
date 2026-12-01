@@ -360,8 +360,11 @@ td a, dd a, li > a:only-child { display: inline-flex; align-items: center; min-h
 /* ---------------------------------------------------------------- charts */
 .chart { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .chart-stacked { border-radius: 4px; overflow: hidden; }
-.chart-ok { fill: var(--ok); } .chart-warn { fill: var(--warn); } .chart-bad { fill: var(--bad); }
-.chart-info { fill: var(--info); } .chart-idle { fill: var(--idle); }
+.chart-ok, .chart-ok path, .chart-ok rect { fill: var(--ok); }
+.chart-warn, .chart-warn path, .chart-warn rect { fill: var(--warn); }
+.chart-bad, .chart-bad path, .chart-bad rect { fill: var(--bad); }
+.chart-info, .chart-info path, .chart-info rect { fill: var(--info); }
+.chart-idle, .chart-idle path, .chart-idle rect { fill: var(--idle); }
 .chart-bg-ok { background: var(--ok); } .chart-bg-warn { background: var(--warn); } .chart-bg-bad { background: var(--bad); }
 .chart-bg-info { background: var(--info); } .chart-bg-idle { background: var(--idle); }
 .chart-axis { fill: var(--muted); font-size: 12px; }

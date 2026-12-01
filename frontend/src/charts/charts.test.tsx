@@ -1,5 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BarChart, StackedBar } from "./index";
 
 describe("chart kit", () => {
@@ -46,5 +46,38 @@ describe("chart kit", () => {
   it("gives the bar chart the same table", () => {
     render(<BarChart label="Runs by status" bars={[{ key: "a", label: "Completed", value: 2, tone: "ok" }]} unit="runs" />);
     expect(within(screen.getByRole("table", { name: "Runs by status" })).getByRole("row", { name: /Completed 2/ })).toBeInTheDocument();
+  });
+
+  it("keeps no focusable element inside the hidden chart", () => {
+    const { container } = render(
+      <>
+        <StackedBar label="A" segments={[{ key: "a", label: "A", value: 2, tone: "ok" }]} />
+        <BarChart label="B" bars={[{ key: "b", label: "B", value: 2, tone: "ok" }]} />
+      </>,
+    );
+    const charts = container.querySelectorAll("[data-chart]");
+    expect(charts).toHaveLength(2);
+    for (const chart of charts) {
+      // tabindex="-1" layers are not tab stops; anything >= 0 would trap keyboard focus under aria-hidden.
+      const tabStops = [...chart.querySelectorAll("[tabindex]")].filter((el) => Number(el.getAttribute("tabindex")) >= 0);
+      expect(tabStops).toHaveLength(0);
+    }
+  });
+
+  it("puts the drawn shapes under the tone class so the colour reaches them", () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: true, media: q, addEventListener: () => undefined, removeEventListener: () => undefined,
+    }));
+    const { container } = render(
+      <>
+        <StackedBar label="A" segments={[{ key: "a", label: "A", value: 2, tone: "ok" }, { key: "b", label: "B", value: 1, tone: "bad" }]} />
+        <BarChart label="B" bars={[{ key: "c", label: "C", value: 2, tone: "warn" }]} />
+      </>,
+    );
+    for (const tone of ["ok", "bad", "warn"]) {
+      const shapes = container.querySelectorAll(`.chart-${tone} path, .chart-${tone} rect, path.chart-${tone}, rect.chart-${tone}`);
+      expect(shapes.length, tone).toBeGreaterThan(0);
+    }
+    vi.unstubAllGlobals();
   });
 });

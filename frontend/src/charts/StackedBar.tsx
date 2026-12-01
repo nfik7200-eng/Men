@@ -17,7 +17,7 @@ export function StackedBar({ label, segments, unit }: { label: string; segments:
       ) : (
         <div data-chart aria-hidden="true" className="chart-stacked">
           <ResponsiveContainer width="100%" height={HEIGHT} initialDimension={{ width: CHART_WIDTH_FALLBACK, height: HEIGHT }}>
-            <RBarChart data={[row]} layout="vertical" stackOffset="expand" margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+            <RBarChart accessibilityLayer={false} data={[row]} layout="vertical" stackOffset="expand" margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
               <XAxis type="number" hide domain={[0, 1]} />
               <YAxis type="category" hide />
               {drawn.map((s) => (
