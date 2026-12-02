@@ -122,12 +122,13 @@ describe("BIP dashboard", () => {
     const user = userEvent.setup();
     installFakeBackend();
     renderAt("/providers");
-    expect(await screen.findByText("Untested")).toBeInTheDocument();
-    expect(screen.getByText("Adapter, not configured")).toBeInTheDocument();
+    const registry = await screen.findByRole("table", { name: "Provider registry" });
+    expect(within(registry).getByText("Untested")).toBeInTheDocument();
+    expect(within(registry).getByText("Adapter, not configured")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Health check" })).toHaveLength(1); // unconfigured: no button
     await user.click(screen.getByRole("button", { name: "Health check" }));
     expect(await screen.findByText("Check passed")).toBeInTheDocument();
-    expect(await screen.findByText("Healthy")).toBeInTheDocument();
+    expect(await within(registry).findByText("Healthy")).toBeInTheDocument();
   });
 
   it("fetches the latest block on demand", async () => {
