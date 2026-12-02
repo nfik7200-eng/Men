@@ -10,14 +10,16 @@ import { Pill } from "./ui";
 export type NavItem = { to: string; label: string; heading: string };
 export type NavGroup = { label: string; items: NavItem[] };
 
-/** Grouped navigation (owner-approved 2026-11-06). `label` is the short menu text; `heading` the page h1. */
+/** Grouped navigation (owner-approved 2026-11-06, regrouped 2026-12-01). `label` is the short menu text; `heading` the page h1. */
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Monitor",
     items: [
       { to: "/", label: "Overview", heading: "Overview" },
+      { to: "/alerts", label: "Alerts", heading: "Alerts" },
       { to: "/chains", label: "Chains", heading: "Chains" },
       { to: "/providers", label: "Providers", heading: "Providers" },
+      { to: "/coverage", label: "Coverage", heading: "Coverage" },
     ],
   },
   {
@@ -26,6 +28,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/wallets", label: "Wallets", heading: "Wallet Intelligence" },
       { to: "/flows", label: "Flows", heading: "Capital Flows" },
       { to: "/graph", label: "Graph", heading: "Relationship Graph" },
+      { to: "/clusters", label: "Clusters", heading: "Wallet clusters" },
       { to: "/explorer", label: "Explorer", heading: "Temporal Explorer" },
     ],
   },
@@ -33,12 +36,10 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Intelligence",
     items: [
       { to: "/signals", label: "Signals", heading: "Signals" },
-      { to: "/alerts", label: "Alerts", heading: "Alerts" },
       { to: "/research", label: "Research", heading: "AI Research" },
       { to: "/opportunities", label: "Opportunities", heading: "Opportunities" },
       { to: "/attribution", label: "Attribution", heading: "Attribution" },
       { to: "/strategies", label: "Strategies", heading: "Strategies & Trackers" },
-      { to: "/curation", label: "Curation", heading: "Model Curation" },
     ],
   },
   {
@@ -50,11 +51,19 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: "",
+    label: "Data",
     items: [
-      { to: "/coverage", label: "Coverage", heading: "Coverage" },
+      { to: "/sources", label: "Data sources", heading: "Data sources" },
+      { to: "/web", label: "Web feeds", heading: "Web feeds" },
       { to: "/models", label: "Models", heading: "Models" },
+      { to: "/curation", label: "Curation", heading: "Model Curation" },
+    ],
+  },
+  {
+    label: "Admin",
+    items: [
       { to: "/system", label: "System", heading: "System" },
+      { to: "/setup", label: "Setup", heading: "Setup" },
       { to: "/settings", label: "Settings", heading: "Settings" },
     ],
   },
@@ -197,12 +206,10 @@ export function Sidebar({ search }: { search?: ReactNode }) {
           const id = `nav-group-${i}`;
           return (
             <div className="nav-group" key={id}>
-              {g.label ? (
-                <span className="nav-group-label" id={id}>
-                  {g.label}
-                </span>
-              ) : null}
-              <ul className="nav-list" {...(g.label ? { "aria-labelledby": id } : { "aria-label": "Other" })}>
+              <span className="nav-group-label" id={id}>
+                {g.label}
+              </span>
+              <ul className="nav-list" aria-labelledby={id}>
                 {g.items.map((item) => (
                   <li key={item.to}>
                     <NavLink

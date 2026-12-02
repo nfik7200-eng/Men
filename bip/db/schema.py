@@ -15,6 +15,7 @@ Conventions:
 from __future__ import annotations
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -32,7 +33,7 @@ from sqlalchemy import (
 
 from bip.db.types import UTCDateTime
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 26
 
 metadata = MetaData(
     naming_convention={
@@ -1805,3 +1806,122 @@ provenance. ``training_label_id`` links the ``wallet_labels`` row written for ac
 classification (human labels only; predictions are never written as labels)."""
 
 V21_TABLES = (curation_feedback,)
+
+# ------------------------------------------------- v23: alert delivery outbox
+
+ALERT_DELIVERY_STATUSES = ("pending", "delivered", "failed")
+
+alert_deliveries = Table(
+    "alert_deliveries",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("alert_id", Integer, ForeignKey("alerts.id", ondelete="CASCADE"), nullable=False),
+    Column("channel", String(24), nullable=False),
+    Column("status", String(12), nullable=False),
+    Column("attempts", Integer, nullable=False, default=0),
+    Column("next_attempt_at", UTCDateTime, nullable=False),
+    Column("last_error", String(200), nullable=True),
+    Column("delivered_at", UTCDateTime, nullable=True),
+    CheckConstraint(_in("status", ALERT_DELIVERY_STATUSES), name="delivery_status"),
+    UniqueConstraint("alert_id", "channel"),
+    Index(None, "status", "next_attempt_at"),
+)
+"""Outbox of alerts waiting for an external channel. Discovery writes ``pending`` rows in the
+same transaction as the alert, with no network I/O; the alert dispatcher sends them later.
+Delivery is at-least-once: a crash between a send and the status update can resend once.
+``last_error`` is redacted and never holds a secret."""
+
+V23_TABLES = (alert_deliveries,)
+
+
+# ------------------------------------------------- v24: web feeds (roadmap Stage 14, part)
+
+web_feed_state = Table(
+    "web_feed_state",
+    metadata,
+    Column("url", String(500), primary_key=True),
+    Column("etag", String(200), nullable=True),
+    Column("last_modified", String(100), nullable=True),
+    Column("last_fetch_at", UTCDateTime, nullable=True),
+    Column("last_outcome", String(24), nullable=True),
+    Column("last_error", String(200), nullable=True),
+    Column("last_request_id", String(40), nullable=True),
+    Column("items_stored", Integer, nullable=False, default=0),
+)
+"""Per-feed fetch state: conditional-GET validators and the last outcome. Small; kept."""
+
+web_feed_items = Table(
+    "web_feed_items",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("feed_url", String(500), nullable=False),
+    Column("item_key", String(64), nullable=False),
+    Column("guid", String(500), nullable=True),
+    Column("title", String(500), nullable=True),
+    Column("link", String(1000), nullable=True),
+    Column("published", String(64), nullable=True),
+    Column("author", String(200), nullable=True),
+    Column("request_id", String(40), nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    UniqueConstraint("feed_url", "item_key"),
+    Index(None, "fetched_at"),
+)
+"""Items as a feed published them. ``item_key`` is a hash of the guid (else link, else title) so
+an item is stored once. ``content_sha256`` and ``request_id`` identify the fetched document. An
+item is an observation of a publication, not a verified fact about its content."""
+
+V24_TABLES = (web_feed_state, web_feed_items)
+
+
+# ------------------------------------------------- v25: keyed REST integrations
+
+source_records = Table(
+    "source_records",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("provider_id", String(64), nullable=False),
+    Column("kind", String(40), nullable=False),
+    Column("subject", String(200), nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("request_id", String(40), nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    UniqueConstraint("provider_id", "kind", "subject"),
+)
+"""The latest answer of a keyed integration per subject (an Etherscan contract, a Dune query).
+An observed provider response, not independently verified; ``request_id`` and the response hash
+identify the fetch. Bounded by the integration's own row and size caps."""
+
+token_prices = Table(
+    "token_prices",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("asset", String(100), nullable=False),
+    Column("currency", String(8), nullable=False),
+    Column("provider_id", String(64), nullable=False),
+    Column("price", String(64), nullable=False),
+    Column("provider_updated_at", UTCDateTime, nullable=True),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    Column("request_id", String(40), nullable=False),
+    UniqueConstraint("chain", "asset", "currency", "provider_id"),
+)
+"""Latest provider-reported price per asset. ``price`` is a decimal string as the provider gave
+it; a missing price is no row, never zero. Market context, never evidence of on-chain facts."""
+
+V25_TABLES = (source_records, token_prices)
+
+
+bigquery_usage = Table(
+    "bigquery_usage",
+    metadata,
+    Column("month", String(7), primary_key=True),
+    Column("bytes_processed", BigInteger, nullable=False),
+    Column("queries", Integer, nullable=False),
+    Column("updated_at", UTCDateTime, nullable=False),
+)
+"""BigQuery bytes BIP scanned per UTC month (``YYYY-MM``), by its own count. Enforces the
+owner's monthly scan budget across restarts; Google's own bill is the authority."""
+
+V26_TABLES = (bigquery_usage,)

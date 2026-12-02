@@ -386,6 +386,30 @@ def _repair_pre_merge_local_line(conn: Connection) -> None:
         table.create(conn, checkfirst=True)
 
 
+def _alert_deliveries(conn: Connection) -> None:
+    """v23: the external alert delivery outbox. Additive, idempotent."""
+    for table in schema.V23_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _web_feeds(conn: Connection) -> None:
+    """v24: web feed state and items. Additive, idempotent."""
+    for table in schema.V24_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _sources(conn: Connection) -> None:
+    """v25: keyed REST integration records and provider prices. Additive, idempotent."""
+    for table in schema.V25_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _bigquery_usage(conn: Connection) -> None:
+    """v26: BigQuery monthly scan ledger. Additive, idempotent."""
+    for table in schema.V26_TABLES:
+        table.create(conn, checkfirst=True)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial operational schema", _initial_schema),
     Migration(
@@ -411,6 +435,10 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(20, "investigation cases, evidence, hypotheses and leads", _investigation_cases),
     Migration(21, "human-in-the-loop curation feedback", _curation_feedback),
     Migration(22, "repair databases from the pre-merge local line", _repair_pre_merge_local_line),
+    Migration(23, "alert delivery outbox", _alert_deliveries),
+    Migration(24, "web feeds", _web_feeds),
+    Migration(25, "keyed REST integrations and prices", _sources),
+    Migration(26, "BigQuery monthly scan ledger", _bigquery_usage),
 )
 assert MIGRATIONS[-1].version == schema.SCHEMA_VERSION  # noqa: S101 - import-time invariant
 

@@ -58,6 +58,17 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Verified SQLite online backup, then keep the newest few.",
             )
         )
+    dispatcher = ctx.dispatcher
+    if dispatcher is not None:
+        jobs.append(
+            Job(
+                "alert_delivery",
+                timedelta(minutes=ctx.settings.alerts.delivery_interval_minutes),
+                lambda: str(dispatcher.dispatch()),
+                "Send queued alerts to Telegram. CONTACTS TELEGRAM.",
+                contacts_providers=True,
+            )
+        )
     if w.watchlist_refresh_enabled:
         jobs.append(
             Job(
@@ -108,6 +119,57 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Bounded relationship expansion from seeds BIP chose. Local database only.",
             )
         )
+    if w.prices_enabled:
+        jobs.append(
+            Job(
+                "price_refresh",
+                timedelta(minutes=w.prices_interval_minutes),
+                lambda: _prices(ctx),
+                "Refresh native and configured token prices from CoinGecko. CONTACTS COINGECKO.",
+                contacts_providers=True,
+            )
+        )
+    if w.dune_enabled and ctx.settings.sources.dune_query_ids:
+        jobs.append(
+            Job(
+                "dune_refresh",
+                timedelta(minutes=w.dune_interval_minutes),
+                lambda: _dune(ctx),
+                "Fetch the latest results of the configured Dune queries. CONTACTS DUNE (paid).",
+                contacts_providers=True,
+            )
+        )
+    if w.lake_export_enabled:
+        jobs.append(
+            Job(
+                "lake_export",
+                timedelta(minutes=w.lake_export_interval_minutes),
+                lambda: _lake_export(ctx),
+                "Copy newly stored transactions and transfers into Silver Parquet partitions. "
+                "Local files only.",
+            )
+        )
+    if w.web_feeds_enabled and ctx.settings.web.feeds:
+        jobs.append(
+            Job(
+                "web_feeds",
+                timedelta(minutes=w.web_feeds_interval_minutes),
+                lambda: _web_feeds(ctx),
+                "Fetch the configured RSS/Atom feeds (robots.txt honoured, per-domain rate). "
+                "CONTACTS EXTERNAL SITES.",
+                contacts_providers=True,
+            )
+        )
+    if ctx.settings.ml.continuous_training_enabled:
+        jobs.append(
+            Job(
+                "ml_continuous_training",
+                timedelta(hours=ctx.settings.ml.continuous_interval_hours),
+                lambda: _continuous_training(ctx),
+                "Retrain a challenger wallet classifier when enough new reviewed labels exist and "
+                "promote it only if it is not worse than the served model. Local database only.",
+            )
+        )
     # Historical work is registered after the live collectors, so on a shared tick the live
     # jobs run first; backfill and recovery also wait while live is running or behind.
     for chain, enabled in (
@@ -141,6 +203,56 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
     return jobs
 
 
+def _prices(ctx: AppContext) -> str:
+    from bip.sources.client import SourceError
+
+    if ctx.sources is None:
+        return "skipped: sources are not set up"
+    try:
+        out = ctx.sources.refresh_prices(tuple(ctx.settings.enabled_chains))
+    except SourceError as exc:
+        return f"failed: {exc.code}"
+    return f"{out['stored']} price(s) stored, {out['missing']} missing"
+
+
+def _dune(ctx: AppContext) -> str:
+    if ctx.sources is None:
+        return "skipped: sources are not set up"
+    out = ctx.sources.refresh_dune()["queries"]
+    return (
+        ", ".join(f"{q['query_id']}: {'ok' if q['ok'] else 'failed'}" for q in out) or "no queries"
+    )
+
+
+def _lake_export(ctx: AppContext) -> str:
+    from bip.storage.lake.runtime import lake_runtime
+
+    if not lake_runtime().available:
+        return "skipped: pyarrow and duckdb are not installed"
+    from bip.storage.lake.export import LakeExportBusyError, LakeExporter
+    from bip.storage.paths import StorageRoot
+
+    exporter = LakeExporter(ctx.repo, StorageRoot(ctx.settings.resolved_data_root), ctx.disk_guard)
+    try:
+        out = exporter.run()
+    except LakeExportBusyError:
+        return "skipped: an export is in progress"
+    return ", ".join(f"{d['dataset']}: +{d['rows']}" for d in out["datasets"])
+
+
+def _web_feeds(ctx: AppContext) -> str:
+    from bip.web.service import FeedBusyError
+
+    if ctx.web is None:
+        return "skipped: web feeds are not configured"
+    try:
+        result = ctx.web.refresh()
+    except FeedBusyError:
+        return "skipped: a feed refresh is in progress"
+    parts = [f"{f['outcome']} (+{f['new_items']})" for f in result["feeds"]]
+    return f"{len(parts)} feed(s): " + ", ".join(parts)
+
+
 def _memory(ctx: AppContext) -> str:
     from bip.intel.memory import MemoryBusyError
 
@@ -159,6 +271,37 @@ def _memory(ctx: AppContext) -> str:
             f"{chain}: {r['entities_touched']} entities, {r['facts_new']} new, "
             f"{r['facts_changed']} changed facts"
         )
+    return "; ".join(parts)
+
+
+def _continuous_training(ctx: AppContext) -> str:
+    from bip.ml.continuous import ContinuousTraining
+    from bip.ml.runtime import MLUnavailableError
+
+    run = ContinuousTraining(ctx.repo, ctx.settings, ctx.trainer, ctx.classifier, ctx.ranking)
+    chains = [c for c in ("ethereum", "solana") if c in ctx.settings.enabled_chains]
+    parts: list[str] = []
+    # the same locks as the manual training and ranking routes
+    if not ctx.train_lock.acquire(blocking=False):
+        return "skipped: a training run is in progress"
+    try:
+        for chain in chains:
+            try:  # one chain failing must not stop the other
+                parts.append(f"{chain}: {run.run_wallet(chain)['decision']}")
+            except MLUnavailableError:
+                return "skipped: the ML runtime is not installed"
+            except Exception as exc:  # noqa: BLE001 - reported in the job detail
+                parts.append(f"{chain}: failed ({type(exc).__name__})")
+    finally:
+        ctx.train_lock.release()
+    if ctx.analysis_lock.acquire(blocking=False):
+        try:
+            decisions = run.run_ranking(chains)
+            parts.append(f"ranking: {', '.join(d['decision'] for d in decisions)}")
+        finally:
+            ctx.analysis_lock.release()
+    else:
+        parts.append("ranking: skipped (an analysis is running)")
     return "; ".join(parts)
 
 

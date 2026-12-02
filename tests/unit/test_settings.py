@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from bip.config import Environment, Settings, load_settings
+from bip.config.settings import unknown_bip_variables
 from bip.core.exceptions import ConfigurationError
 
 
@@ -134,3 +135,95 @@ def test_database_filename_cannot_be_a_path(monkeypatch: pytest.MonkeyPatch, fil
     monkeypatch.setenv("BIP_DATABASE__FILENAME", filename)
     with pytest.raises(ConfigurationError, match="BIP_DATABASE__FILENAME"):
         load_settings()
+
+
+def test_misspelled_top_level_variable_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_DATAROOT", "/tmp/x")
+    with pytest.raises(ConfigurationError, match="BIP_DATAROOT"):
+        load_settings()
+
+
+def test_single_underscore_typo_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_AUTH_MODE", "required")
+    with pytest.raises(ConfigurationError, match="BIP_AUTH_MODE"):
+        load_settings()
+
+
+def test_unknown_nested_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_AUTH__MODEX", "required")
+    with pytest.raises(ConfigurationError):
+        load_settings()
+
+
+def test_error_never_contains_the_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_DATAROOT", "s3cr3t-value")
+    with pytest.raises(ConfigurationError) as exc:
+        load_settings()
+    assert "s3cr3t-value" not in str(exc.value)
+
+
+def test_tool_variables_are_not_refused() -> None:
+
+    env = {
+        "BIP_PROVIDER_ALCHEMY_ETH_URL": "x",
+        "BIP_LIVE_RPC": "1",
+        "BIP_NEW_PASSWORD_FILE": "f",
+        "BIP_AI_API_KEY": "k",
+        "BIP_DATA_ROOT": "/d",
+        "BIP_AUTH__MODE": "disabled",
+        "PATH": "/bin",
+    }
+    assert unknown_bip_variables(env, "BIP_AI_API_KEY") == []
+
+
+def test_frontend_and_secret_file_variables_are_not_refused() -> None:
+    env = {
+        "BIP_API_URL": "http://127.0.0.1:8000",
+        "BIP_E2E_KEEP": "1",
+        "BIP_E2E_REAL_NETWORK": "1",
+        "BIP_AI_API_KEY_FILE": "/run/secrets/k",
+        "BIP_POSTGRES_DSN_FILE": "/run/secrets/dsn",
+    }
+    assert unknown_bip_variables(env, "BIP_AI_API_KEY") == []
+
+
+def test_file_suffix_does_not_excuse_an_unknown_stem() -> None:
+    assert unknown_bip_variables({"BIP_DATAROOT_FILE": "/x"}, "BIP_AI_API_KEY") == [
+        "BIP_DATAROOT_FILE"
+    ]
+
+
+def test_alerts_are_off_by_default() -> None:
+    cfg = load_settings(data_root=Path("/d"), env="test")
+    assert cfg.alerts.telegram_enabled is False
+    assert cfg.alerts.telegram_chat_id is None
+
+
+def test_telegram_enabled_without_chat_id_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_ALERTS__TELEGRAM_ENABLED", "true")
+    with pytest.raises(ConfigurationError) as exc:
+        load_settings(data_root=Path("/d"), env="test")
+    assert "telegram_chat_id" in str(exc.value)
+
+
+def test_telegram_chat_id_with_a_slash_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_ALERTS__TELEGRAM_CHAT_ID", "1/2")
+    with pytest.raises(ConfigurationError):
+        load_settings(data_root=Path("/d"), env="test")
+
+
+def test_telegram_settings_load_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BIP_ALERTS__TELEGRAM_ENABLED", "true")
+    monkeypatch.setenv("BIP_ALERTS__TELEGRAM_CHAT_ID", "-1001")
+    cfg = load_settings(data_root=Path("/d"), env="test")
+    assert (cfg.alerts.telegram_enabled, cfg.alerts.telegram_chat_id) == (True, "-1001")
+
+
+def test_send_interval_cannot_go_below_one_second() -> None:
+    with pytest.raises(ConfigurationError):
+        load_settings(data_root=Path("/d"), env="test", alerts={"min_send_interval_s": 0.5})
+
+
+def test_telegram_token_variables_are_not_refused() -> None:
+    env = {"BIP_TELEGRAM_BOT_TOKEN": "x", "BIP_TELEGRAM_BOT_TOKEN_FILE": "f"}
+    assert unknown_bip_variables(env, "BIP_AI_API_KEY") == []

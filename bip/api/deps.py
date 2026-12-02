@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import Depends, Request
 
+from bip.api.lifecycle import RestartController
 from bip.config.settings import Settings
+from bip.config.store import ConfigStore, EffectiveSettings, LayeredEnviron
 from bip.db.repository import Repository
+from bip.discovery.delivery import AlertDispatcher
 from bip.discovery.expansion import ExpansionEngine
 from bip.discovery.review import ReviewService
 from bip.discovery.service import DiscoveryService
@@ -37,7 +40,10 @@ from bip.providers.state import ProviderStateStore
 from bip.research.engine import ResearchManager
 from bip.router.router import ProviderRouter
 from bip.security.auth import AuthService
+from bip.security.bootstrap import FirstAdminCode
+from bip.sources.service import SourcesService
 from bip.storage.disk_guard import DiskGuard
+from bip.web.service import FeedService
 
 WRITE_RESERVE_BYTES = 64 * 1024
 """Headroom each write request must have under the disk guard."""
@@ -87,6 +93,23 @@ class AppContext:
     entity_labels: EntityLabelService
     cases: CaseService
     scheduler: Scheduler | None
+    config_store: ConfigStore
+    environ: LayeredEnviron
+    """The process environment layered over setup-page secrets (ADR-056), read live."""
+    config_loaded_at: str
+    """When the running settings were loaded (ISO 8601); later setup changes are pending."""
+    dispatcher: AlertDispatcher | None = None
+    """External alert delivery; set only when a channel such as Telegram is enabled."""
+    restart: RestartController | None = None
+    setup_report: EffectiveSettings | None = None
+    sources: SourcesService | None = None
+    """Keyed REST integrations (always set by ``create_app``)."""
+    web: FeedService | None = None
+    """Owner-configured web feeds (always set by ``create_app``)."""
+    first_admin: FirstAdminCode | None = None
+    """Set while sign-in is required and no user exists (``POST /auth/bootstrap``)."""
+    setup_cleared: set[str] = field(default_factory=set[str])
+    """Setup entries cleared since the settings were loaded (pending until a restart)."""
 
 
 def get_context(request: Request) -> AppContext:

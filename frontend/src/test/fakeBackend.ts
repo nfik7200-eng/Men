@@ -320,6 +320,12 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
   const caseLinks = new Map<number, Json[]>();
   const attached: Json[] = [];
   const labels: Json[] = [];
+  const setupState = newSetupState();
+  const sourcesState: { prices: Json[] } = { prices: [] };
+  const webState: { feeds: Json[]; items: Json[] } = {
+    feeds: [{ url: "https://blog.example.org/feed.xml", last_fetch_at: null, last_outcome: null, last_error: null, items_stored: 0 }],
+    items: [],
+  };
   const json = (status: number, body?: unknown) =>
     Promise.resolve(new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
   const err = (status: number, code: string, message: string) => json(status, { error: { code, message } });
@@ -409,6 +415,78 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
       const r = caseResponse(path, method, body, caseState);
       return r ? json(r.status, r.body) : err(404, "not_found", "Not Found");
     }
+    if (path === "/sources" && method === "GET")
+      return json(200, { items: [
+        { provider_id: "coingecko", name: "CoinGecko API", key_set: false, configured: true, requires_subscription: false, attribution: "Price data by CoinGecko",
+          docs_url: "https://docs.coingecko.com/", terms_url: "https://www.coingecko.com/en/api_terms", rate_limit: null, requests_today: 0, daily_cap: 500, last_outcome: null, last_check_at: null },
+        { provider_id: "dune", name: "Dune", key_set: false, configured: false, requires_subscription: true, attribution: null,
+          docs_url: "https://docs.dune.com/", terms_url: "https://dune.com/terms", rate_limit: null, requests_today: 0, daily_cap: 500, last_outcome: null, last_check_at: null },
+      ] });
+    if (path === "/sources/coingecko/test" && method === "POST") return json(200, { ok: true, code: "ok", message: "Connected (120 ms)." });
+    if (path === "/sources/prices" && method === "GET")
+      return json(200, { attribution: "Price data by CoinGecko", items: sourcesState.prices });
+    if (path === "/sources/prices/refresh" && method === "POST") {
+      sourcesState.prices = [{ chain: "ethereum", asset: "native", currency: "usd", price: "3123.45", provider_id: "coingecko", provider_updated_at: now,
+        fetched_at: now, request_id: "r1", evidence_class: "verified_observation", basis: "provider_reported" }];
+      return json(200, { stored: 1, missing: 0, currency: "usd" });
+    }
+    if (path.startsWith("/sources/etherscan/contract/") && method === "POST")
+      return json(409, { error: { code: "not_configured", message: "Etherscan API V2 needs a key: add it on the Setup page" } });
+    if (path.startsWith("/sources/records")) return json(200, { items: [] });
+    if (path.startsWith("/clusters/")) {
+      const bare = decodeURIComponent(path.split("?")[0] ?? path);
+      const cov = { transfers_scanned: 77, max_rows: 20000, truncated: false, oldest: now, newest: now, wallets_ingested: 3 };
+      const lim = ["Built only from transfers BIP has stored."];
+      const st = "Clusters group addresses that on-chain evidence suggests are controlled together.";
+      if (bare === "/clusters/ethereum/expand" && method === "POST")
+        return json(200, { chain: "ethereum", seed: "0xaa", rpc_calls: 12, candidates_skipped_already_ingested: 0,
+          runs: [{ address: "0x00000000000000000000000000000000000000aa", role: "seed", status: "succeeded", rpc_calls: 12 }] });
+      if (bare === "/clusters/ethereum" && method === "GET")
+        return json(200, { data_origin: "stored_observations", chain: "ethereum", version: "clusters-1.0.0", movements_version: "movements-1.0.0",
+          level: "probable", statement: st, clusters_total: 2, clusters_truncated: false, flows_truncated: false,
+          clusters: [
+            { id: "c:ethereum:aaaaaaaaaaaa", size: 4, basis: "hypothesis", rules: { shared_funder: 3 }, members_preview: ["0xf1"], members_truncated: false, ingested_members: 1 },
+            { id: "c:ethereum:bbbbbbbbbbbb", size: 2, basis: "statistical_signal", rules: { deposit_reuse: 1 }, members_preview: ["0xa1"], members_truncated: false, ingested_members: 0 },
+          ],
+          flows: [{ source: "c:ethereum:aaaaaaaaaaaa", target: "c:ethereum:bbbbbbbbbbbb", source_is_cluster: true, target_is_cluster: true, asset: null,
+            count: 2, amount_raw: "3000000000000000000", amount: "3", missing_amounts: 1, first_seen: now, last_seen: now, classes: { transfer: 2 },
+            evidence: ["0xt1"], intra_cluster: false }],
+          class_totals: { cex_deposit: 3, internal_move: 5, swap_buy: 0, swap_sell: 0, transfer: 10, mint: 0, burn: 0, unknown: 2 },
+          links_by_rule: { shared_funder: 3, deposit_reuse: 1 }, deposit_addresses: 2, deposit_hubs: 1, excluded_addresses: 4,
+          refused_merges: [], coverage: cov, limitations: lim });
+      if (bare === "/clusters/ethereum/c:ethereum:bbbbbbbbbbbb")
+        return json(200, { data_origin: "stored_observations", chain: "ethereum", id: "c:ethereum:bbbbbbbbbbbb", basis: "statistical_signal",
+          rules: { deposit_reuse: 1 }, statement: st, coverage: cov, limitations: lim, weak_links: [],
+          members: [{ address: "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", account_type: null, ingested: false, counterparties: 1 },
+                    { address: "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", account_type: "externally_owned_account", ingested: true, counterparties: 2 }],
+          links: [{ rule: "deposit_reuse", rule_version: "clusters-1.0.0", strength: "strong", a: "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                    b: "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2", evidence: ["0xdep1", "0xdep2", "0xfwd1"], detail: {} }],
+          flows: [] });
+      return err(404, "not_found", "No such cluster in the current data.");
+    }
+    if (path === "/sources/bigquery/usage" && method === "GET")
+      return json(200, { month: "2026-12", bytes_processed: 0, queries: 0, monthly_max_bytes: 549755813888, per_query_max_bytes: 10737418240,
+        bytes_left: 549755813888, max_days: 31, basis: "bip_count",
+        templates: [{ name: "eth_token_transfers", title: "ERC-20/721 transfers to or from an address", dataset: "bigquery-public-data.crypto_ethereum.token_transfers" }] });
+    if (path.startsWith("/sources/bigquery/") && path.split("?")[0]?.endsWith("/estimate") && method === "POST")
+      return json(200, { template: "eth_token_transfers", subject: "x", estimated_bytes: 2147483648, allowed: true, reason: null, bytes_left: 549755813888 });
+    if (path.startsWith("/sources/bigquery/eth_token_transfers/") && method === "POST")
+      return json(200, { template: "eth_token_transfers", dataset: "bigquery-public-data.crypto_ethereum.token_transfers", address: "0xaa", start: "2026-11-24",
+        end: "2026-11-30", job_id: "job_1", cache_hit: false, bytes_processed: 2147483648, bytes_billed: 2147483648, total_rows: 1, complete: true,
+        columns: ["token_address", "value"], rows: [{ token_address: "0xa0b8", value: null }], estimated_bytes: 2147483648, counted_bytes: 2147483648,
+        evidence_class: "verified_observation", basis: "provider_reported" });
+    if (path === "/web/feeds" && method === "GET") return json(200, { items: webState.feeds, contact_set: false });
+    if (path.startsWith("/web/items")) return json(200, { items: webState.items, total: webState.items.length, limit: 100, offset: 0 });
+    if (path === "/web/feeds/refresh" && method === "POST") {
+      webState.feeds = webState.feeds.map((f) => ({ ...f, last_outcome: "ok", last_fetch_at: now, items_stored: 1 }));
+      webState.items = [{ id: 1, feed_url: "https://blog.example.org/feed.xml", guid: "a1", title: "Upgrade scheduled", link: "https://blog.example.org/a1",
+        published: "Mon, 23 Nov 2026 10:00:00 GMT", author: null, request_id: "r1", content_sha256: "0".repeat(64), fetched_at: now, evidence_class: "verified_observation" }];
+      return json(200, { feeds: [{ url: "https://blog.example.org/feed.xml", outcome: "ok", new_items: 1, error: null }] });
+    }
+    if (path === "/setup" || path.startsWith("/setup/")) {
+      const r = setupResponse(path, method, body, setupState);
+      return json(r.status, r.body);
+    }
     if (path.startsWith("/strategies/")) {
       if (path.includes("/classification/")) {
         return json(200, {
@@ -418,6 +496,8 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
           strategies: { meme_trader: 0.85, copy_target: 0.4, investor: 0.2, dev: 0.1 },
           metrics: { transactions_observed: 5, transfers_observed: 10, unique_assets: 3 },
           provenance: "Mock strategy classification fixture",
+          evidence_class: "hypothesis",
+          limitations: ["Scores are fixed rule weights over counts, not calibrated probabilities."],
         });
       }
       if (path.includes("/copy-trader/")) {
@@ -425,16 +505,20 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
           target_address: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
           score: 0.75,
           signals: [{ type: "activity_frequency", value: 5, description: "Observed 5 transactions in dataset" }],
-          recommendation: "moderate_copy",
+          lead: "research_lead",
           provenance: "Mock copy trader fixture",
+          evidence_class: "hypothesis",
+          limitations: ["Activity only: no win rate, profit or trade timing is measured (no price source)."],
         });
       }
       if (path.includes("/meme-momentum/")) {
         return json(200, {
           momentum_score: 0.8,
-          early_entries: [{ asset: "MEME", time: now, direction: "in" }],
+          first_transfers: [{ asset: "MEME", time: now, direction: "in" }],
           tokens_involved: ["MEME", "SOL"],
           provenance: "Mock meme momentum fixture",
+          evidence_class: "hypothesis",
+          limitations: ["The score counts distinct assets only."],
         });
       }
       if (path.includes("/dev-tracker/")) {
@@ -442,10 +526,15 @@ export function installFakeBackend(intel: IntelOptions = {}, research: ResearchO
           deployer_address: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
           deployments_count: 1,
           deployments: ["Prog111111111111111111111111111111111111111"],
+          unconfirmed_creations: 0,
           funder: "11111111111111111111111111111111",
-          github_linked: true,
-          upgrade_authority_held: false,
+          funder_basis: "hypothesis: the sender of the earliest inbound native transfer in the retrieved dataset",
+          github_linked: null,
+          upgrade_authority_held: null,
+          not_checked: ["github_linked", "upgrade_authority_held"],
           provenance: "Mock developer tracker fixture",
+          evidence_class: "hypothesis",
+          limitations: ["GitHub links and upgrade authority are not checked."],
         });
       }
     }
@@ -629,4 +718,69 @@ function caseResponse(path: string, method: string, body: Json, st: CaseState): 
     return { status: 200, body: row };
   }
   return null;
+}
+
+// ---------------------------------------------------------------- setup (ADR-056)
+
+type SetupState = { secrets: Record<string, { set: boolean; source: string | null }>; stored: Map<string, unknown>; pending: string[]; restarts: number };
+
+export function newSetupState(): SetupState {
+  return { secrets: { BIP_PROVIDER_ALCHEMY_ETH_URL: { set: false, source: null }, BIP_TELEGRAM_BOT_TOKEN: { set: false, source: null } }, stored: new Map<string, unknown>(), pending: [], restarts: 0 };
+}
+
+const SETUP_SECRETS = [
+  { name: "BIP_PROVIDER_ALCHEMY_ETH_URL", group: "Providers", label: "Alchemy (Ethereum)", help: "The full endpoint URL.", applies: "immediately",
+    provider_id: "alchemy-eth", chains: ["ethereum"], access: "free_tier", docs_url: "https://www.alchemy.com/docs", terms_url: "https://www.alchemy.com/terms", checkable: true,
+    check_path: "/providers/alchemy-eth/health-check", requires_subscription: false },
+  { name: "BIP_TELEGRAM_BOT_TOKEN", group: "Alerts", label: "Telegram bot token", help: "From @BotFather.", applies: "after_restart",
+    provider_id: null, chains: [], access: null, docs_url: "https://core.telegram.org/bots", terms_url: null, checkable: false,
+    check_path: null, requires_subscription: false },
+];
+const SETUP_SETTINGS = [
+  { key: "workers.enabled", group: "Background jobs", label: "Run the background scheduler", help: "Master switch.", kind: "bool", choices: [], contacts_providers: false, value: false },
+  { key: "workers.collector_enabled", group: "Background jobs", label: "Ethereum block collector", help: "Reads finalized blocks.", kind: "bool", choices: [], contacts_providers: true, value: false },
+  { key: "alerts.telegram_chat_id", group: "Alerts", label: "Telegram chat id", help: "A numeric chat id.", kind: "text", choices: [], contacts_providers: false, value: null },
+];
+
+function setupResponse(path: string, method: string, body: Json | undefined, st: SetupState): { status: number; body: unknown } {
+  if (path === "/setup" && method === "GET") {
+    return {
+      status: 200,
+      body: {
+        secrets: SETUP_SECRETS.map((s) => ({ ...s, ...st.secrets[s.name], updated_at: null, updated_by: null })),
+        settings: SETUP_SETTINGS.map((s) => ({ ...s, stored: st.stored.has(s.key) ? st.stored.get(s.key) : null,
+          source: st.stored.has(s.key) ? "setup" : "default", updated_at: null, updated_by: null })),
+        restart: { available: true, pending: [...st.pending] },
+        startup: { overrides_error: null, ignored_keys: [], overridden_by_environment: [] },
+      },
+    };
+  }
+  const secret = /^\/setup\/secrets\/(.+)$/.exec(path);
+  if (secret) {
+    const name = decodeURIComponent(secret[1] ?? "");
+    if (!(name in st.secrets)) return { status: 404, body: { error: { code: "not_found", message: "unknown" } } };
+    if (method === "POST") {
+      const value = String((body as { value?: unknown } | undefined)?.value ?? "");
+      if (value.includes("evil")) return { status: 422, body: { error: { code: "invalid_setup_value", message: "Alchemy (Ethereum): host evil.example is not allowed" } } };
+      st.secrets[name] = { set: true, source: "setup" };
+      if (name === "BIP_TELEGRAM_BOT_TOKEN") st.pending.push(name);
+      return { status: 200, body: { name, set: true } };
+    }
+    st.secrets[name] = { set: false, source: null };
+    return { status: 200, body: { name, set: false } };
+  }
+  const setting = /^\/setup\/settings\/(.+)$/.exec(path);
+  if (setting) {
+    const key = decodeURIComponent(setting[1] ?? "");
+    if (method === "POST") st.stored.set(key, (body as { value?: unknown } | undefined)?.value ?? null);
+    else st.stored.delete(key);
+    if (!st.pending.includes(key)) st.pending.push(key);
+    return { status: 200, body: { key } };
+  }
+  if (path === "/setup/restart" && method === "POST") {
+    st.restarts += 1;
+    st.pending = [];
+    return { status: 202, body: { restarting: true } };
+  }
+  return { status: 404, body: { error: { code: "not_found", message: "Not Found" } } };
 }

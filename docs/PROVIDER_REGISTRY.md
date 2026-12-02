@@ -2,9 +2,33 @@
 
 Status: **Research snapshot, 2026-11-03.**
 
+## Telegram Bot API (alert channel, 2026-11-22)
+
+Not a blockchain data provider: the outbound channel for alerts (ADR-054), used only when `BIP_ALERTS__TELEGRAM_ENABLED=true`. Free; no card. Only `sendMessage` is called, with plain text.
+
+| Fact | Value used in code | source_url | verified_at |
+|---|---|---|---|
+| `sendMessage` text length | 1-4096 characters after entities parsing (`bip/discovery/notify.py` `MAX_TEXT_UNITS`) | https://core.telegram.org/bots/api#sendmessage (method page `core.telegram.org/bots/api/methods/sendmessage.md`) | 2026-11-22 |
+| Rate, single chat | avoid more than 1 message per second; bursts may be allowed, then 429 (`AlertSettings.min_send_interval_s` ≥ 1.0) | https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this | 2026-11-22 |
+| Rate, group | not more than 20 messages per minute (the defaults, 20 per run and one run per minute, stay within it) | same FAQ | 2026-11-22 |
+| 429 handling | `parameters.retry_after` in the error body is honoured as the next attempt time | https://core.telegram.org/bots/api (response `parameters`) | 2026-11-22 (field read from the API manual, not probed live) |
+
+Nothing was sent live: no bot or token exists yet. The owner creates the bot (see `docs/OPERATIONS.md`).
+
 ## Catalogue additions (2026-11-21)
 
 Nine providers were added to `bip/providers/registry.toml` as catalogue entries with no adapter and no configuration: `chainstack`, `drpc`, `moralis`, `coingecko`, `birdeye`, `getblock`, `solscan`, plus `dune` and `bitquery` (both not recommended: no free API tier). Keyless public endpoints already registered: PublicNode Ethereum (`ethereum-rpc.publicnode.com`, confirmed on publicnode.com 2026-11-21, free, archive via separate access) and Solana public (`api.mainnet.solana.com`, solana.com docs). PublicNode lists Solana, Base, Arbitrum, BNB and others at `<chain>.publicnode.com`, not yet registered because exact RPC hostnames per chain were not read. Free-tier figures were read from each provider's official pricing or docs page on 2026-11-21 (`documentation_basis = "official_docs"`, source URLs in each entry's `sources`). Birdeye's free-tier limits were not shown on its pricing page and stay unverified. Alchemy's free plan now reads 30M CU/month at 300 CU/s (about 15 requests/s) on its pricing page. No key was configured; the owner creates accounts and keys.
+
+## Catalogue additions (2026-11-21, second batch)
+
+Nine entries were added to `bip/providers/registry.toml` (`documentation_basis = "search_derived"`, checked 2026-11-21; sources in each entry's `sources`). Facts came from provider docs read as search excerpts or fetches; nothing was probed live and no account was created.
+
+- **RPC with an adapter (ordinary credentialed providers, key in the URL, host allow-listed):** `validationcloud-eth` and `validationcloud-sol` (50M compute units/month, 120 requests/s, no card, Solana archive unknown (not confirmed from an official page)), `ankr-sol` (docs conflict on whether the free plan serves Solana; verify with a key probe), `dwellir-eth` (100,000 responses/day, `eth_getLogs` not on Free), `blockpi-eth` (50M request units, monthly), `nodereal-eth` (10M CU/month, the lower of two conflicting figures).
+- **Catalogue only:** `infstones-eth` (host unknown until an endpoint exists; pricing page may be stale), `chainbase` (indexed API, 200,000 credits/month, Ethereum only; Solana unverified) and `routescan` (Etherscan-compatible, EVM only; keyless 2 requests/s, free key 5 requests/s; attribution needed unless private use). Indexed APIs are enrichment or backup, not independent RPC sources.
+- **Not added:** `dwellir-sol` (no Solana offering found) and `infura-sol` (Infura documents Solana as limited to select customers; recorded in the `infura-eth` notes).
+- **Still not recommended:** Dune (no API on the free plan) and Bitquery (7-day trial only). ADR-052 records that no adapter is built for either until the owner approves a paid plan or trial.
+- Terms for Validation Cloud, Dwellir, BlockPI, NodeReal, InfStones, Chainbase and Routescan were not reviewed in full; ToS URLs were not found for Chainbase, Routescan, NodeReal and InfStones, so their `terms_url` is the site root. Review terms before enabling any of them for bulk use.
+- Owner steps (accounts, keys, `.env`, verifying with the probe): `docs/PROVIDER_ONBOARDING.md`.
 
 ## Stage 5 note (2026-11-04)
 
@@ -14,7 +38,7 @@ AI research reads provider state only through the `provider_status` tool, which 
 
 - **Probing.** The capability prober (`docs/PROVIDER_CAPABILITY_METHODOLOGY.md`) can now test each provider's capabilities within a hard budget. **No live probe result exists yet.** The sandbox's egress gateway still denies the RPC hosts. That is an environment restriction, so provider availability remains unknown. The table below is unchanged.
 - **New allow-listed read methods** (standard JSON-RPC, still untested against real providers): `eth_getCode`; Solana `getVersion`, `getBlockHeight` and `getLatestBlockhash`.
-- **Documentation fields.** Each registry entry now records `documentation_basis` and `documentation_checked`. All entries are `search_derived`, checked 2026-11-03.
+- **Documentation fields.** Each registry entry now records `documentation_basis` and `documentation_checked`. Entries first written on 2026-11-03 were `search_derived`; several were later re-checked against official pages (see DECISIONS.md), and the 2026-11-21 additions are all `search_derived`.
 - **Configuration.** A provider needing credentials is probed only when its `BIP_PROVIDER_*_URL` is already set. Otherwise it is reported as "requires configuration".
 
 ## Stage 2 status (2026-11-03)

@@ -51,13 +51,14 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-186 routes in 17 groups.
+214 routes in 21 groups.
 
 ### auth
 
 | Method | Path | Role | Summary |
 |---|---|---|---|
 | GET | `/api/v1/audit` | admin | Audit |
+| POST | `/api/v1/auth/bootstrap` | public | Bootstrap: Public, once: create the first administrator with the one-time code the server wrote to |
 | POST | `/api/v1/auth/login` | public | Login |
 | POST | `/api/v1/auth/logout` | viewer | Logout |
 | GET | `/api/v1/auth/me` | viewer | Me |
@@ -71,6 +72,12 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 <details><summary><code>GET /api/v1/audit</code></summary>
 
 Parameters: `limit` (query): integer (>=1, <=200); `offset` (query): integer (>=0, <=100000); `actor` (query): null or string (len<=64); `action` (query): null or string (len<=80)
+
+</details>
+
+<details><summary><code>POST /api/v1/auth/bootstrap</code></summary>
+
+Body (`*` required): `code` *: string (len>=8, len<=128); `username` *: string (len>=1, len<=64); `password` *: string (len>=1, len<=256)
 
 </details>
 
@@ -135,6 +142,34 @@ Parameters: `chain` (path, required): string (len>=1, len<=32)
 
 </details>
 
+### clusters
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/clusters/{chain}` | viewer | Overview |
+| POST | `/api/v1/clusters/{chain}/expand` | admin | Expand: Ingest a seed wallet and up to ``limit`` of its counterparties (free providers, bounded). |
+| GET | `/api/v1/clusters/{chain}/{cluster_id}` | viewer | Detail |
+
+<details><summary><code>GET /api/v1/clusters/{chain}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `level` (query): `probable` | `strong`; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/clusters/{chain}/expand</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32)
+
+Body (`*` required): `address` *: string (len>=3, len<=100); `limit`: integer (>=0.0, <=10.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/clusters/{chain}/{cluster_id}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `cluster_id` (path, required): string; `level` (query): `probable` | `strong`
+
+</details>
+
 ### curation
 
 | Method | Path | Role | Summary |
@@ -178,6 +213,7 @@ Parameters: `limit` (query): integer (>=1, <=200); `chain` (query): `ethereum` |
 | PATCH | `/api/v1/alert-rules/{rule_id}` | analyst | Update Rule |
 | GET | `/api/v1/alerts` | viewer | List Alerts |
 | GET | `/api/v1/alerts/channels` | viewer | Alert Channels |
+| POST | `/api/v1/alerts/channels/telegram/test` | admin | Test Telegram: Send one test message straight through the Telegram channel (no outbox row). Admin only: |
 | POST | `/api/v1/alerts/read-all` | analyst | Read All Alerts |
 | POST | `/api/v1/alerts/{alert_id}/read` | analyst | Read Alert |
 | POST | `/api/v1/discovery/collect/ethereum` | admin | Collect Ethereum: Read the next few finalized Ethereum blocks once. Admin only: this CONTACTS PROVIDERS. |
@@ -857,6 +893,7 @@ Parameters: `investigation_id` (path, required): integer (>=1); `run_id` (path, 
 | GET | `/api/v1/ml/classifications/{chain}/{address}` | viewer | Classification History |
 | GET | `/api/v1/ml/classifications/{classification_id}` | viewer | Get Classification |
 | POST | `/api/v1/ml/classify/{chain}/{address}` | analyst | Classify |
+| GET | `/api/v1/ml/continuous` | viewer | Continuous Training: Controlled continuous retraining: the switch, the promotion gate and the last decision per |
 | GET | `/api/v1/ml/features/{chain}/{address}` | viewer | Wallet Features |
 | GET | `/api/v1/ml/labels` | viewer | List Labels |
 | POST | `/api/v1/ml/labels` | analyst | Import Labels |
@@ -1100,6 +1137,103 @@ Parameters: `run_id` (path, required): string
 
 </details>
 
+### setup
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/setup` | admin | Setup Overview |
+| POST | `/api/v1/setup/restart` | admin | Restart |
+| DELETE | `/api/v1/setup/secrets/{name}` | admin | Clear Secret |
+| POST | `/api/v1/setup/secrets/{name}` | admin | Set Secret |
+| DELETE | `/api/v1/setup/settings/{key}` | admin | Clear Setting |
+| POST | `/api/v1/setup/settings/{key}` | admin | Set Setting |
+
+<details><summary><code>DELETE /api/v1/setup/secrets/{name}</code></summary>
+
+Parameters: `name` (path, required): string (len>=4, len<=128)
+
+</details>
+
+<details><summary><code>POST /api/v1/setup/secrets/{name}</code></summary>
+
+Parameters: `name` (path, required): string (len>=4, len<=128)
+
+Body (`*` required): `value` *: string (len>=1, len<=4096)
+
+</details>
+
+<details><summary><code>DELETE /api/v1/setup/settings/{key}</code></summary>
+
+Parameters: `key` (path, required): string (len>=2, len<=128)
+
+</details>
+
+<details><summary><code>POST /api/v1/setup/settings/{key}</code></summary>
+
+Parameters: `key` (path, required): string (len>=2, len<=128)
+
+Body (`*` required): `value` *: boolean or integer or list of string or null or string
+
+</details>
+
+### sources
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/sources` | viewer | Status |
+| GET | `/api/v1/sources/bigquery/usage` | viewer | Bigquery Usage |
+| POST | `/api/v1/sources/bigquery/{template}/{address}` | admin | Bigquery Query |
+| POST | `/api/v1/sources/bigquery/{template}/{address}/estimate` | admin | Bigquery Estimate: Dry run only: what the query would scan, and whether the budget allows it. Free. |
+| POST | `/api/v1/sources/dune/refresh` | admin | Dune Refresh |
+| POST | `/api/v1/sources/etherscan/contract/{address}` | admin | Etherscan Contract |
+| POST | `/api/v1/sources/etherscan/transactions/{address}` | admin | Etherscan Transactions |
+| GET | `/api/v1/sources/prices` | viewer | Prices |
+| POST | `/api/v1/sources/prices/refresh` | admin | Refresh Prices |
+| GET | `/api/v1/sources/records` | viewer | Records |
+| POST | `/api/v1/sources/{provider_id}/test` | admin | Test |
+
+<details><summary><code>POST /api/v1/sources/bigquery/{template}/{address}</code></summary>
+
+Parameters: `template` (path, required): string; `address` (path, required): string (len>=3, len<=100); `start` (query, required): string; `end` (query, required): string
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/bigquery/{template}/{address}/estimate</code></summary>
+
+Parameters: `template` (path, required): string; `address` (path, required): string (len>=3, len<=100); `start` (query, required): string; `end` (query, required): string
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/etherscan/contract/{address}</code></summary>
+
+Parameters: `address` (path, required): string (len>=3, len<=100)
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/etherscan/transactions/{address}</code></summary>
+
+Parameters: `address` (path, required): string (len>=3, len<=100); `kind` (query): `normal` | `internal`; `limit` (query): integer (>=1, <=1000)
+
+</details>
+
+<details><summary><code>GET /api/v1/sources/prices</code></summary>
+
+Parameters: `chain` (query): null or string (len<=32)
+
+</details>
+
+<details><summary><code>GET /api/v1/sources/records</code></summary>
+
+Parameters: `provider` (query): null or string (len<=40); `kind` (query): null or string (len<=40); `subject` (query): null or string (len<=200); `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/{provider_id}/test</code></summary>
+
+Parameters: `provider_id` (path, required): string
+
+</details>
+
 ### strategies
 
 | Method | Path | Role | Summary |
@@ -1146,6 +1280,8 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 | GET | `/api/v1/system/health` | viewer | Detailed Health |
 | GET | `/api/v1/system/jobs` | viewer | Jobs |
 | POST | `/api/v1/system/jobs/{name}/run` | admin | Run Job |
+| GET | `/api/v1/system/lake` | viewer | Lake Status: Silver lake tables exported from the database: committed files, rows, bytes per row and a |
+| POST | `/api/v1/system/lake/export` | admin | Lake Export: Admin: export one bounded batch of stored rows into the Silver lake (local only). |
 | GET | `/api/v1/system/usage` | viewer | Usage |
 
 <details><summary><code>POST /api/v1/system/backups/{name}/verify</code></summary>
@@ -1253,5 +1389,19 @@ Body (`*` required): `chain` *: string (len>=1, len<=32); `address` *: string (l
 <details><summary><code>DELETE /api/v1/watchlists/{watchlist_id}/entries/{entry_id}</code></summary>
 
 Parameters: `watchlist_id` (path, required): integer (>=1, <=9007199254740992); `entry_id` (path, required): integer (>=1, <=9007199254740992)
+
+</details>
+
+### web
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/web/feeds` | viewer | Feeds |
+| POST | `/api/v1/web/feeds/refresh` | admin | Refresh: Admin only: fetches every configured feed now (CONTACTS the feed sites). |
+| GET | `/api/v1/web/items` | viewer | Items |
+
+<details><summary><code>GET /api/v1/web/items</code></summary>
+
+Parameters: `feed` (query): null or string (len<=500); `limit` (query): integer (>=1, <=200); `offset` (query): integer (>=0, <=100000)
 
 </details>

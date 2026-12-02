@@ -120,8 +120,8 @@ client_rps = 5.0
 rate_limit = "Free: 3,000,000 credits/day and 500 credits/s; eth_getLogs costs 255 credits, returns at most 10,000 results within 10 s, 5,000 parameters per request, no block-range cap (Infura pricing and eth_getLogs reference, checked 2026-11-13)."
 docs_url = "https://docs.infura.io/api/networks/ethereum"
 terms_url = "https://consensys.io/terms-of-use"
-sources = ["https://docs.infura.io/get-started/pricing/", "https://docs.metamask.io/services/reference/ethereum/json-rpc-methods/eth_getlogs/"]
-notes = "URL format https://mainnet.infura.io/v3/<API-KEY> (Infura docs). Requires a free account."
+sources = ["https://docs.infura.io/get-started/pricing/", "https://docs.metamask.io/services/reference/ethereum/json-rpc-methods/eth_getlogs/", "https://docs.infura.io/get-started/endpoints"]
+notes = "URL format https://mainnet.infura.io/v3/<API-KEY> (Infura docs). Requires a free account. Infura Solana (solana-mainnet.infura.io) is not registered: the endpoints docs say Solana access is currently limited to select customers (checked 2026-11-21)."
 
 [[provider]]
 id = "quicknode-eth"
@@ -282,7 +282,7 @@ notes = "Per-endpoint URL issued in the QuickNode dashboard."
 [[provider]]
 id = "etherscan"
 documentation_basis = "official_docs"
-documentation_checked = "2026-11-13"
+documentation_checked = "2026-11-23"
 name = "Etherscan API V2"
 operator = "Etherscan"
 kind = "indexer_api"
@@ -295,8 +295,11 @@ methods = []
 rate_limit = "Free: 3 calls/s, up to 100,000 calls/day, Ethereum mainnet included (Etherscan rate limits, checked 2026-11-13)."
 docs_url = "https://docs.etherscan.io/"
 terms_url = "https://etherscan.io/apiterms"
-sources = ["https://docs.etherscan.io/resources/rate-limits"]
-notes = "Free tier is for personal and research use only; bulk download, mirroring or archiving is prohibited and displayed output needs \"Powered by Etherscan.io APIs\" attribution. Planned for deployer and verified-source metadata only; no adapter."
+sources = ["https://docs.etherscan.io/resources/rate-limits", "https://docs.etherscan.io/v2-migration", "https://docs.etherscan.io/api-reference/endpoint/getsourcecode", "https://docs.etherscan.io/api-reference/endpoint/txlistinternal"]
+notes = "Free tier is for personal and research use only; bulk download, mirroring or archiving is prohibited and displayed output needs \"Powered by Etherscan.io APIs\" attribution. Integration: contract source/creator metadata and per-address transaction lists (api.etherscan.io/v2/api, chainid + apikey query; docs checked 2026-11-23)."
+allowed_hosts = ["api.etherscan.io"]
+integration = "etherscan"
+attribution = "Powered by Etherscan.io APIs"
 
 [[provider]]
 id = "blockscout"
@@ -320,21 +323,23 @@ notes = "Indexed API, not an independent RPC source. Catalogue entry only; no ad
 [[provider]]
 id = "bigquery"
 documentation_basis = "official_docs"
-documentation_checked = "2026-11-13"
+documentation_checked = "2026-12-01"
 name = "Google BigQuery public datasets"
 operator = "Google Cloud"
 kind = "dataset"
 protocol = "none"
 chains = ["ethereum", "solana"]
 access = "credentials"
-endpoint_env = "BIP_PROVIDER_GCP_PROJECT"
+endpoint_env = "BIP_PROVIDER_GCP_SERVICE_ACCOUNT"
 enabled = true
 methods = []
 rate_limit = "First 1 TiB of query data processed per month free, then $6.25/TiB on demand; sandbox needs no billing account but has a lifetime 10 GiB storage limit (BigQuery pricing and sandbox pages, checked 2026-11-13)."
 docs_url = "https://cloud.google.com/bigquery/docs/sandbox"
 terms_url = "https://cloud.google.com/terms"
-sources = ["https://cloud.google.com/bigquery/pricing", "https://cloud.google.com/bigquery/docs/sandbox", "https://docs.cloud.google.com/blockchain-analytics/docs/overview"]
-notes = "Datasets: bigquery-public-data.goog_blockchain_ethereum_mainnet_us (Google-managed, real-time, Pre-GA, coverage start not stated), bigquery-public-data.crypto_ethereum (community), crypto_solana_mainnet_us (community, hourly, coverage start not stated). Not configured; no adapter. Every query must be bounded by block or time range and its provenance stored."
+sources = ["https://cloud.google.com/bigquery/pricing", "https://cloud.google.com/bigquery/docs/sandbox", "https://cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query", "https://developers.google.com/identity/protocols/oauth2/service-account"]
+notes = "Integration: fixed, date-bounded templates over bigquery-public-data.crypto_ethereum (token_transfers, transactions), dry-run gated, maximumBytesBilled set, monthly bytes counted. Key: a service account JSON key (role BigQuery Job User). Solana dataset (crypto_solana_mainnet_us) not wired."
+allowed_hosts = ["oauth2.googleapis.com", "bigquery.googleapis.com"]
+integration = "bigquery"
 
 [[provider]]
 id = "old-faithful"
@@ -430,23 +435,31 @@ sources = ["https://chainstack.com/pricing", "https://docs.chainstack.com/docs/r
 notes = "Catalogue entry only; no adapter. Endpoint URLs are per-project, so the host is unknown until the owner creates one. Supported methods and chains not yet verified."
 
 [[provider]]
-id = "drpc"
+id = "drpc-eth"
 documentation_basis = "official_docs"
-documentation_checked = "2026-11-21"
-name = "dRPC"
+documentation_checked = "2026-12-01"
+infrastructure = "drpc"
+name = "dRPC Ethereum"
 operator = "dRPC"
 kind = "rpc"
-protocol = "none"
-chains = ["ethereum", "solana"]
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
 access = "credentials"
-endpoint_env = "BIP_PROVIDER_DRPC_URL"
+endpoint_env = "BIP_PROVIDER_DRPC_ETH_URL"
+allowed_hosts = ["lb.drpc.live", "lb.drpc.org"]
 enabled = true
-methods = []
-rate_limit = "Free: 50M CU per 30 days, 25 RPS, public nodes only, no archive, no WebSocket; eth_getLogs capped at 10,000 entries, batches of 3, filter methods off (dRPC docs, checked 2026-11-21)."
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 5.0
+rate_limit = "Free: 50M CU/month (about 2.5M requests), 25 RPS, public nodes only, no archive; eth_getLogs at most 100 blocks on Free (measured 2026-12-01) and 10,000 entries (dRPC pricing page checked 2026-12-01)."
 docs_url = "https://drpc.org/docs"
 terms_url = "https://drpc.org/terms-of-use"
-sources = ["https://drpc.org/docs/pricing/plans", "https://drpc.org/docs/howitworks/ratelimiting"]
-notes = "Catalogue entry only; no adapter. Free tier uses public nodes, so independence from other providers is unverified."
+sources = ["https://drpc.org/pricing", "https://drpc.org/docs/pricing/requests", "https://drpc.org/docs/howitworks/ratelimiting"]
+max_log_block_range = 100
+archive = "no"
+notes = "URL https://lb.drpc.live/ethereum/<KEY> (owner's dashboard, 2026-12-01). Free tier routes to public nodes, so independence from other providers is unverified. Solana via dRPC not wired."
 
 [[provider]]
 id = "moralis"
@@ -466,11 +479,14 @@ docs_url = "https://docs.moralis.com/"
 terms_url = "https://moralis.com/terms-of-service/"
 sources = ["https://developers.moralis.com/pricing"]
 notes = "Indexed data API, not an independent RPC source. Catalogue entry only; no adapter. Solana coverage per endpoint not verified."
+allowed_hosts = ["deep-index.moralis.io"]
+integration = "moralis"
+attribution = "Powered by Moralis"
 
 [[provider]]
 id = "coingecko"
 documentation_basis = "official_docs"
-documentation_checked = "2026-11-21"
+documentation_checked = "2026-11-23"
 name = "CoinGecko API"
 operator = "CoinGecko"
 kind = "indexer_api"
@@ -483,8 +499,11 @@ methods = []
 rate_limit = "Demo (free): 10,000 calls/month, 100 calls/min, attribution required; a keyless public API also exists (CoinGecko pricing page, checked 2026-11-21)."
 docs_url = "https://docs.coingecko.com/"
 terms_url = "https://www.coingecko.com/en/api_terms"
-sources = ["https://www.coingecko.com/en/api/pricing"]
-notes = "Market prices and metadata only; context, never evidence of on-chain facts. Catalogue entry only; no adapter. Keyless limits not verified."
+sources = ["https://www.coingecko.com/en/api/pricing", "https://docs.coingecko.com/demo/reference/authentication", "https://docs.coingecko.com/reference/authentication"]
+notes = "Market prices and metadata only; context, never evidence of on-chain facts. Integration: /simple/price and /simple/token_price (demo: api.coingecko.com, header x-cg-demo-api-key; pro: pro-api.coingecko.com, x-cg-pro-api-key; docs checked 2026-11-23). Keyless limits not verified."
+allowed_hosts = ["api.coingecko.com", "pro-api.coingecko.com"]
+integration = "coingecko"
+attribution = "Price data by CoinGecko"
 
 [[provider]]
 id = "birdeye"
@@ -503,6 +522,9 @@ docs_url = "https://docs.birdeye.so/"
 terms_url = "https://birdeye.so/terms-of-service"
 sources = ["https://birdeye.so/data-api/pricing"]
 notes = "A free Standard package exists, but its compute-unit and rate limits were not shown on the pricing page, so they are unverified. Paid tiers start at $39/month and are not used. Catalogue entry only; no adapter."
+allowed_hosts = ["public-api.birdeye.so"]
+integration = "birdeye"
+attribution = "Data by Birdeye"
 
 [[provider]]
 id = "getblock"
@@ -540,11 +562,14 @@ docs_url = "https://docs.solscan.io/"
 terms_url = "https://solscan.io/apis"
 sources = ["https://docs.solscan.io/build-with-ai/solscan-mcp", "https://docs.solscan.io/solscan-api/solscan-pro-api-endpoints"]
 notes = "A free (Level 1) key exists with a lower rate limit and core endpoints, but its numbers are not published in the pages read, so they are unverified. Pro levels start at $199/month and are not used. Catalogue entry only; no adapter."
+allowed_hosts = ["public-api.solscan.io"]
+integration = "solscan"
+attribution = "Data by Solscan"
 
 [[provider]]
 id = "dune"
 documentation_basis = "official_docs"
-documentation_checked = "2026-11-21"
+documentation_checked = "2026-11-23"
 name = "Dune"
 operator = "Dune Analytics"
 kind = "dataset"
@@ -557,8 +582,11 @@ methods = []
 rate_limit = "Free plan is view-only: no API access, exports or credits. API needs a 7-day trial (2,500 credits) or a paid plan from $65/month (Dune pricing and billing docs, checked 2026-11-21)."
 docs_url = "https://docs.dune.com/"
 terms_url = "https://dune.com/terms"
-sources = ["https://dune.com/pricing", "https://docs.dune.com/api-reference/overview/billing"]
-notes = "Do not configure: no free API tier, so it cannot meet the $0 target. Listed so the decision is visible. No adapter."
+sources = ["https://dune.com/pricing", "https://docs.dune.com/api-reference/overview/billing", "https://docs.dune.com/api-reference/executions/endpoint/get-query-result"]
+notes = "No free API tier: a trial or paid plan is the owner's choice (owner instruction 2026-11-23: build it, the owner subscribes). Integration: latest results of saved queries, GET /v1/query/{id}/results with X-Dune-Api-Key (docs checked 2026-11-23)."
+allowed_hosts = ["api.dune.com"]
+integration = "dune"
+requires_subscription = true
 
 [[provider]]
 id = "bitquery"
@@ -578,3 +606,226 @@ docs_url = "https://docs.bitquery.io/"
 terms_url = "https://bitquery.io/terms"
 sources = ["https://bitquery.io/pricing", "https://docs.bitquery.io/docs/plans/how-billing-works"]
 notes = "Do not configure: no free tier beyond a short trial. No adapter. Free Parquet sample files could be evaluated for fixtures."
+
+# ---------------------------------------------------------------- Added 2026-11-21 (free RPC expansion)
+# Entries marked documentation_basis = "search_derived" rely on search-result excerpts of the
+# official pages, not a direct page read; treat their limits as leads until probed.
+# Skipped: dwellir-sol (no Solana offering found), infura-sol (Solana gated for select customers).
+allowed_hosts = ["streaming.bitquery.io", "graphql.bitquery.io"]
+integration = "bitquery"
+attribution = "Powered by Bitquery"
+requires_subscription = true
+
+[[provider]]
+id = "validationcloud-eth"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+infrastructure = "validationcloud"
+name = "Validation Cloud Ethereum"
+operator = "Validation Cloud"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_VALIDATIONCLOUD_ETH_URL"
+allowed_hosts = ["mainnet.ethereum.validationcloud.io"]
+enabled = true
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free: 50M compute units/month, 120 requests/s shared across the team; eth_getLogs costs 80 CU; over limit returns JSON-RPC error -32077 (Validation Cloud billing and Ethereum overview, checked 2026-11-21)."
+docs_url = "https://docs.validationcloud.io/nodeapi"
+terms_url = "https://www.validationcloud.io/terms"
+sources = ["https://docs.validationcloud.io/nodeapi/about/billing.md", "https://docs.validationcloud.io/nodeapi/ethereum/overview"]
+archive = "yes"
+notes = "URL https://mainnet.ethereum.validationcloud.io/v1/<KEY> (key in path). No card required; no keyless access. eth_getLogs block range not documented. A FAQ says no arbitrary throttling, conflicting with the 120 rps free limit; the billing figure is used. Terms restrictions unreviewed."
+
+[[provider]]
+id = "validationcloud-sol"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+infrastructure = "validationcloud"
+name = "Validation Cloud Solana"
+operator = "Validation Cloud"
+kind = "rpc"
+protocol = "solana-jsonrpc"
+chains = ["solana"]
+network = "mainnet-beta"
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_VALIDATIONCLOUD_SOL_URL"
+allowed_hosts = ["mainnet.solana.validationcloud.io"]
+enabled = true
+methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
+           "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
+           "getLatestBlockhash"]
+client_rps = 4.0
+rate_limit = "Free: 50M compute units/month, 120 requests/s shared across the team; most Solana HTTP methods cost 30 CU (Validation Cloud billing and Solana overview, checked 2026-11-21)."
+docs_url = "https://docs.validationcloud.io/nodeapi"
+terms_url = "https://www.validationcloud.io/terms"
+sources = ["https://docs.validationcloud.io/nodeapi/about/billing.md", "https://docs.validationcloud.io/nodeapi/solana/overview"]
+notes = "URL https://mainnet.solana.validationcloud.io/v1/<KEY> (key in path). No card required; no keyless access. Archive depth not read from a primary page, so left unknown. Terms restrictions unreviewed."
+
+[[provider]]
+id = "ankr-sol"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+infrastructure = "ankr"
+name = "Ankr Solana"
+operator = "Ankr"
+kind = "rpc"
+protocol = "solana-jsonrpc"
+chains = ["solana"]
+network = "mainnet-beta"
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_ANKR_SOL_URL"
+allowed_hosts = ["rpc.ankr.com"]
+archive = "no"
+enabled = true
+methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
+           "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
+           "getLatestBlockhash"]
+client_rps = 2.0
+rate_limit = "Service-plans page: Public and Freemium about 1,800 requests/minute for Solana; Freemium 200M credits/month, Solana 500 credits/request under premium charging (Ankr service plans, checked 2026-11-21)."
+docs_url = "https://www.ankr.com/docs/rpc-service/"
+terms_url = "https://www.ankr.com/terms"
+sources = ["https://www.ankr.com/docs/rpc-service/service-plans/", "https://www.ankr.com/docs/rpc-service/chains/chains-list/s-t/"]
+notes = "CONFLICT: service-plans page lists Solana for Public and Freemium, but the chains list says Solana is Premium only; may need a paid plan, so verify with a key probe. Mainnet URL https://rpc.ankr.com/solana/<KEY> is pattern-derived (devnet is solana_devnet). Ledger keeps about 16 hours of history. Terms: internal business use."
+
+[[provider]]
+id = "dwellir-eth"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+infrastructure = "dwellir"
+name = "Dwellir Ethereum"
+operator = "Dwellir AB"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_DWELLIR_ETH_URL"
+allowed_hosts = ["api-ethereum-mainnet.n.dwellir.com", "api-ethereum-mainnet-erigon.n.dwellir.com"]
+enabled = true
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free: 20 responses/s and 100,000 responses/day (one response is one credit); a pricing page says 500K/day, the lower figure is used. eth_getLogs is not available on Free (Dwellir docs, search excerpts, checked 2026-11-21)."
+docs_url = "https://www.dwellir.com/docs"
+terms_url = "https://www.dwellir.com/terms-of-service"
+sources = ["https://www.dwellir.com/docs/ethereum", "https://www.dwellir.com/docs/getting-started/rate-limits.md", "https://www.dwellir.com/public-rpc-endpoints", "https://www.dwellir.com/"]
+archive = "yes"
+notes = "URL https://api-ethereum-mainnet.n.dwellir.com/<KEY>; key also accepted in X-Api-Key header. No keyless EVM access. Credit-card requirement unknown. Terms: one account per entity, multiple accounts to bypass limits prohibited; resale terms unread. dwellir-sol skipped: no Solana offering found."
+
+[[provider]]
+id = "blockpi-eth"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+infrastructure = "blockpi"
+name = "BlockPI Ethereum"
+operator = "BlockPI Network"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_BLOCKPI_ETH_URL"
+allowed_hosts = ["ethereum.blockpi.network"]
+enabled = true
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free package: 50M request units, 20 requests/s, 400 RU/s, granted monthly (expires after 32 days); eth_getLogs limited to 1,024 blocks without address/topic filter, 5,000 with one (BlockPI docs, search excerpts, checked 2026-11-21)."
+docs_url = "https://docs.blockpi.io/"
+terms_url = "https://blockpi.io/terms-of-use"
+sources = ["https://docs.blockpi.io/pricing/pricing-and-rate-limit", "https://docs.blockpi.io/llms-full.txt", "https://blockpi.io/chain/bsc"]
+max_log_block_range = 1024
+archive = "yes"
+notes = "URL https://ethereum.blockpi.network/v1/rpc/<KEY>. No card required per site FAQ. A keyless public endpoint (ethereum.public.blockpi.network, 10 req/s) exists but is not allow-listed here. Terms unread."
+
+[[provider]]
+id = "nodereal-eth"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+infrastructure = "nodereal"
+name = "NodeReal MegaNode Ethereum"
+operator = "NodeReal"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_NODEREAL_ETH_URL"
+allowed_hosts = ["eth-mainnet.nodereal.io"]
+enabled = true
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 2.0
+rate_limit = "Free: 10M compute units/month, 150 CU/s per key, 3 keys (newer docs); older marketplace page says 100M CU and 300 CU/s, so the lower figures are used (NodeReal docs, search excerpts, checked 2026-11-21)."
+docs_url = "https://docs.nodereal.io"
+terms_url = "https://nodereal.io/"
+sources = ["https://docs.nodereal.io/docs/pricing-plan", "https://nodereal.io/pricing", "https://docs.nodereal.io/docs/pricing"]
+notes = "URL https://eth-mainnet.nodereal.io/v1/<KEY>. No card needed. Archive on Free, eth_getLogs range and terms URL unconfirmed (ToS URL not found; terms_url is the site root). Solana not offered by MegaNode."
+
+[[provider]]
+id = "infstones-eth"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+name = "InfStones Ethereum"
+operator = "InfStones"
+kind = "rpc"
+protocol = "none"
+chains = ["ethereum"]
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_INFSTONES_ETH_URL"
+enabled = true
+methods = []
+rate_limit = "Fast API Free: $0/month, 30M request cost, 15 requests/s, 1 project, no overages (InfStones pricing page, search excerpt, checked 2026-11-21)."
+docs_url = "https://docs.infstones.com"
+terms_url = "https://infstones.com/terms"
+sources = ["https://infstones.com/fast-api", "https://docs.infstones.com/docs/api-security"]
+notes = "Catalogue entry only; no adapter. Ethereum endpoint format unverified (only a BSC example: api.infstones.com/bsc/mainnet/<project-id>), so host unknown until the owner creates an endpoint. Pricing page may be stale. Card requirement, archive and terms unknown; terms_url is unconfirmed (footer link only)."
+
+# ---------------------------------------------------------------- Indexed-data APIs (no adapter)
+
+[[provider]]
+id = "chainbase"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+name = "Chainbase Web3 API"
+operator = "Chainbase"
+kind = "indexer_api"
+protocol = "none"
+chains = ["ethereum"]
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_CHAINBASE_KEY"
+enabled = true
+methods = []
+rate_limit = "Free: 200,000 credits/month (UTC calendar month), Web3 API 2 requests/s (the lower of two conflicting figures; credit overview says 3 credits/s), SQL API flat 100 credits per query (about 2,000 queries/month), HTTP 429 over limit (Chainbase credit overview, search excerpt, checked 2026-11-21)."
+docs_url = "https://docs.chainbase.com"
+terms_url = "https://chainbase.com/"
+sources = ["https://docs.chainbase.com/resources/platform/credit/overview", "https://docs.chainbase.com/resources/platform/pricing/pricing", "https://docs.chainbase.com/resources/platform/supported-networks/supported-networks", "https://docs.chainbase.com/resources/platform/features/api/web3-api", "https://docs.chainbase.com/getting-started/query-blockchain-data", "https://docs.chainbase.com/api-reference/overview", "https://platform.chainbase.com/pricing"]
+notes = "Indexed data API, not an independent RPC source; no adapter. Host api.chainbase.com, X-API-KEY header; demo key is not keyless. No card. CONFLICT: legacy page says 2 req/s for Free vs 3 credits/s; 2 req/s is used in rate_limit. Solana unverified (asterisk in networks table, absent from Web3 API list), so only ethereum. ToS URL not found; terms_url is the site root."
+
+[[provider]]
+id = "routescan"
+documentation_basis = "search_derived"
+documentation_checked = "2026-11-21"
+name = "Routescan Etherscan-compatible API"
+operator = "Routescan"
+kind = "indexer_api"
+protocol = "none"
+chains = ["ethereum"]
+access = "credentials"
+endpoint_env = "BIP_PROVIDER_ROUTESCAN_KEY"
+enabled = true
+methods = []
+rate_limit = "Free keyless: 2 requests/s, 10,000 calls/day, IP-limited. Free registered key: 5 requests/s, 100,000 calls/day, no card (Routescan rate limits and pricing, search excerpts, checked 2026-11-21)."
+docs_url = "https://docs.routescan.io"
+terms_url = "https://routescan.io/"
+sources = ["https://docs.routescan.io/plans-and-limits/rate-limits", "https://routescan.io/pricing", "https://routescan.io/products/etherscan-api", "https://routescan.io/products/data-api", "https://docs.routescan.io/api/conventions"]
+notes = "Indexed data API, not an independent RPC source; no adapter. EVM only, no Solana. api.routescan.io/v2/network/mainnet/evm/1/etherscan/api; key optional on free tier (apikey header). Free plans need a backlink or 'Powered by Routescan.io APIs' mention unless private use. ToS URL not found; terms_url is the site root."

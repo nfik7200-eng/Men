@@ -31,6 +31,7 @@ export type DiscoveryCall = { method: string; path: string; body: Record<string,
 
 export type DiscoveryState = {
   discoveryRuns?: number;
+  lakeExported?: boolean;
   origin: "stored_observations" | "offline_fixture";
   signals: Signal[];
   alerts: Alert[];
@@ -238,7 +239,7 @@ export function installDiscoveryBackend(initial: Partial<DiscoveryState> = {}, e
     const q = new URLSearchParams(qs);
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
-    const mine = /^\/(signals|alerts|alert-rules|discovery|system|entities\/labels|entities\/memory|ml\/signal-ranking)/.test(path);
+    const mine = /^\/(signals|alerts|alert-rules|discovery|system|entities\/labels|entities\/memory|ml\/signal-ranking|ml\/continuous)/.test(path);
     if (!mine) return base(input, init);
     state.calls.push({ method, path: full, body });
     const failure = state.failures[`${method} ${path}`];
@@ -318,6 +319,18 @@ export function installDiscoveryBackend(initial: Partial<DiscoveryState> = {}, e
         scorers: ["rule_score (baseline)", "anomaly (unsupervised)", "supervised (gated)"],
         last_run: state.rankingRuns[0] ?? null,
         authority: "Scores rank candidates for review; only a person confirms or rejects.",
+      });
+    }
+    if (path === "/ml/continuous") {
+      const item = (kind: string, chain: string) => ({ kind, chain, last_decision: null, examples_at_last_decision: null, error: null });
+      return json(200, {
+        enabled: false, interval_hours: 6, min_new_examples: 20, promotion_brier_tolerance: 0.005, evidence_class: "statistical_signal",
+        items: [
+          { kind: "wallet_classifier", chain: "ethereum", examples_at_last_decision: 57, error: null,
+            last_decision: { decision: "rejected", reason: "challenger macro PR-AUC below champion", time: "2026-11-23T10:00:00+00:00",
+              challenger: { macro_pr_auc: 0.61, brier: 0.2, labels: ["exchange"], n: 40 }, champion: { macro_pr_auc: 0.7, brier: 0.18, labels: ["exchange"], n: 40 } } },
+          item("wallet_classifier", "solana"), item("signal_ranking", "ethereum"), item("signal_ranking", "solana"),
+        ],
       });
     }
     if (path === "/ml/signal-ranking/runs") return json(200, { items: state.rankingRuns });
@@ -449,6 +462,15 @@ export function installDiscoveryBackend(initial: Partial<DiscoveryState> = {}, e
       l.reviewed_at = NOW;
       l.evidence = all;
       return json(200, l);
+    }
+    if (path === "/system/lake" && method === "GET") {
+      const rows = state.lakeExported ? 2 : 0;
+      return json(200, { available: true, missing: [], export_enabled: false, cursors: { transactions: rows, transfers: rows }, data_origin: state.origin,
+        tables: [{ table: "ethereum.transactions", files: rows ? 1 : 0, rows, bytes: rows ? 4096 : 0, bytes_per_row: rows ? 2048 : null, verified: true, problems: 0, leftovers: 0 }] });
+    }
+    if (path === "/system/lake/export" && method === "POST") {
+      state.lakeExported = true;
+      return json(200, { datasets: [{ dataset: "transactions", rows: 2, files: 1, files_created: 1, more: false }, { dataset: "transfers", rows: 2, files: 1, files_created: 1, more: false }] });
     }
     if (path === "/system/health") return json(200, { ...state.system, data_origin: state.origin });
     if (path === "/system/backups" && method === "POST") {

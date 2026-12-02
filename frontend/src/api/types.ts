@@ -1394,8 +1394,10 @@ export type MemorySearch = {
   data_origin: DataOrigin;
 };
 
-// Strategies
-export type WalletClassification = {
+// Strategies: heuristics over the retrieved dataset, always hypotheses (CLAUDE.md §2.12)
+type StrategyEvidence = { provenance: string; evidence_class: "hypothesis"; limitations: string[] };
+
+export type WalletClassification = StrategyEvidence & {
   address: string;
   primary_strategy: string;
   confidence: number;
@@ -1405,32 +1407,33 @@ export type WalletClassification = {
     transfers_observed: number;
     unique_assets: number;
   };
-  provenance: string;
+  reason?: string;
 };
 
-export type CopyTraderSignal = {
+export type CopyTraderSignal = StrategyEvidence & {
   target_address: string;
   score: number;
   signals: { type: string; value: number; description: string }[];
-  recommendation: string;
-  provenance: string;
+  lead: "no_activity" | "low_activity" | "research_lead";
 };
 
-export type MemeMomentum = {
+export type MemeMomentum = StrategyEvidence & {
   momentum_score: number;
-  early_entries: { asset: string | null; time: string; direction: string }[];
+  first_transfers: { asset: string | null; time: string | null; direction: string }[];
   tokens_involved: string[];
-  provenance: string;
 };
 
-export type DevTracker = {
+export type DevTracker = StrategyEvidence & {
   deployer_address: string;
   deployments_count: number;
   deployments: string[];
+  unconfirmed_creations: number;
   funder: string | null;
-  github_linked: boolean;
-  upgrade_authority_held: boolean;
-  provenance: string;
+  funder_basis: string | null;
+  /** Not checked by BIP: always null, and named in not_checked. */
+  github_linked: boolean | null;
+  upgrade_authority_held: boolean | null;
+  not_checked: string[];
 };
 
 // Investigation workbench (cases)
@@ -1537,4 +1540,145 @@ export type CurationFeedbackBody = {
   decision: CurationDecision;
   reviewer: string;
   note?: string;
+};
+
+// Setup (ADR-056): secrets are write-only; the server never returns their values.
+export type SetupSecret = {
+  name: string;
+  group: string;
+  label: string;
+  help: string;
+  applies: "immediately" | "after_restart";
+  provider_id: string | null;
+  chains: string[];
+  access: string | null;
+  docs_url: string | null;
+  terms_url: string | null;
+  checkable: boolean;
+  check_path: string | null;
+  requires_subscription: boolean;
+  set: boolean;
+  source: "environment" | "setup" | null;
+  updated_at: string | null;
+  updated_by: string | null;
+};
+export type SetupValue = boolean | number | string | string[] | null;
+export type SetupSetting = {
+  key: string;
+  group: string;
+  label: string;
+  help: string;
+  kind: "bool" | "int" | "text" | "choice" | "list";
+  choices: string[];
+  contacts_providers: boolean;
+  /** The value the running API uses now. */
+  value: SetupValue;
+  /** The value saved on the setup page (applies after a restart), or null. */
+  stored: SetupValue;
+  source: "environment" | "setup" | "default";
+  updated_at: string | null;
+  updated_by: string | null;
+};
+export type SetupOverview = {
+  secrets: SetupSecret[];
+  settings: SetupSetting[];
+  restart: { available: boolean; pending: string[] };
+  startup: { overrides_error: string | null; ignored_keys: string[]; overridden_by_environment: string[] };
+};
+
+// Continuous retraining (read-only status)
+export type ContinuousMetrics = { macro_pr_auc: number | null; brier: number | null; labels: string[]; n: number };
+export type ContinuousDecision = {
+  decision: "promoted" | "rejected" | "skipped" | "evaluated" | string;
+  reason?: string | null;
+  time?: string;
+  challenger?: ContinuousMetrics | null;
+  champion?: ContinuousMetrics | null;
+};
+export type ContinuousStatus = {
+  enabled: boolean;
+  interval_hours: number;
+  min_new_examples: number;
+  promotion_brier_tolerance: number;
+  evidence_class: "statistical_signal";
+  items: { kind: string; chain: string; last_decision: ContinuousDecision | null; examples_at_last_decision: number | null; error: string | null }[];
+};
+
+// Web feeds (roadmap Stage 14, part)
+export type WebFeedState = { url: string; last_fetch_at: string | null; last_outcome: string | null; last_error: string | null; items_stored: number };
+export type WebFeeds = { items: WebFeedState[]; contact_set: boolean };
+export type WebFeedItem = {
+  id: number; feed_url: string; guid: string | null; title: string | null; link: string | null; published: string | null;
+  author: string | null; request_id: string; content_sha256: string; fetched_at: string; evidence_class: "verified_observation";
+};
+export type WebItems = { items: WebFeedItem[]; total: number; limit: number; offset: number };
+export type WebRefresh = { feeds: { url: string; outcome: string; new_items: number; error: string | null }[] };
+
+// Silver lake (exported from the database)
+export type LakeTable = { table: string; files: number; rows: number; bytes: number; bytes_per_row: number | null; verified: boolean; problems: number; leftovers: number };
+export type LakeStatus = { available: boolean; missing: string[]; export_enabled: boolean; cursors: Record<string, number>; data_origin: string; tables: LakeTable[] };
+export type LakeExport = { datasets: { dataset: string; rows: number; files: number; files_created: number; more: boolean }[] };
+
+// Keyed REST integrations (CoinGecko, Etherscan, Dune)
+type ProviderReported = { evidence_class: "verified_observation"; basis: "provider_reported" };
+export type SourceStatus = {
+  provider_id: string; name: string; key_set: boolean; configured: boolean; requires_subscription: boolean;
+  attribution: string | null; docs_url: string; terms_url: string; rate_limit: string | null;
+  requests_today: number; daily_cap: number; last_outcome: string | null; last_check_at: string | null;
+};
+export type SourceTest = { ok: boolean; code: string; message: string };
+export type PriceRow = ProviderReported & {
+  chain: string; asset: string; currency: string; price: string; provider_id: string;
+  provider_updated_at: string | null; fetched_at: string; request_id: string;
+};
+export type Prices = { items: PriceRow[]; attribution: string | null };
+export type ContractInfo = ProviderReported & {
+  address: string; verified: boolean; name: string | null; compiler: string | null; license: string | null; proxy: boolean;
+  implementation: string | null; creator: string | null; creation_tx: string | null; creation_block: number | null; attribution: string | null;
+};
+export type ExplorerTx = { tx_id: string | null; block_number: number | null; timestamp: number | null; from: string | null; to: string | null; value_wei: string | null; failed: boolean; type: string | null };
+export type ExplorerTxs = ProviderReported & { items: ExplorerTx[]; kind: string; address: string; attribution: string | null };
+export type SourceRecord = ProviderReported & {
+  provider_id: string; kind: string; subject: string; payload: unknown; content_sha256: string; request_id: string; fetched_at: string; attribution: string | null;
+};
+
+export type BigQueryTemplate = { name: string; title: string; dataset: string };
+export type BigQueryUsage = {
+  month: string; bytes_processed: number; queries: number; monthly_max_bytes: number; per_query_max_bytes: number;
+  bytes_left: number; max_days: number; templates: BigQueryTemplate[]; basis: string;
+};
+export type BigQueryEstimate = { template: string; subject: string; estimated_bytes: number; allowed: boolean; reason: string | null; bytes_left: number };
+export type BigQueryResult = ProviderReported & {
+  template: string; dataset: string; address: string; start: string; end: string; job_id: string | null; cache_hit: boolean | null;
+  bytes_processed: number | null; bytes_billed: number | null; total_rows: number | null; complete: boolean;
+  columns: string[]; rows: Record<string, unknown>[]; estimated_bytes: number; counted_bytes: number;
+};
+
+export type ClusterLink = {
+  rule: string; rule_version: string; strength: "strong" | "medium" | "weak"; a: string; b: string; evidence: string[]; detail: Record<string, unknown>;
+};
+export type ClusterFlow = {
+  source: string; target: string; source_is_cluster: boolean; target_is_cluster: boolean; asset: string | null; count: number;
+  amount_raw: string | null; amount: string | null; missing_amounts: number; first_seen: string | null; last_seen: string | null;
+  classes: Record<string, number>; evidence: string[]; intra_cluster: boolean;
+};
+export type ClusterCoverage = { transfers_scanned: number; max_rows: number; truncated: boolean; oldest: string | null; newest: string | null; wallets_ingested: number };
+export type ClusterSummary = {
+  id: string; size: number; basis: "statistical_signal" | "hypothesis"; rules: Record<string, number>; members_preview: string[];
+  members_truncated: boolean; ingested_members: number;
+};
+export type ClustersOverview = {
+  data_origin: DataOrigin; chain: string; version: string; movements_version: string; level: "probable" | "strong"; statement: string;
+  clusters: ClusterSummary[]; clusters_total: number; clusters_truncated: boolean; flows: ClusterFlow[]; flows_truncated: boolean;
+  class_totals: Record<string, number>; links_by_rule: Record<string, number>; deposit_addresses: number; deposit_hubs: number;
+  excluded_addresses: number; refused_merges: { link: ClusterLink; would_be_size: number; note: string }[]; coverage: ClusterCoverage; limitations: string[];
+};
+export type ClusterDetail = {
+  data_origin: DataOrigin; chain: string; id: string; basis: string; rules: Record<string, number>; statement: string;
+  members: { address: string; account_type: string | null; ingested: boolean; counterparties: number }[];
+  links: ClusterLink[]; weak_links: ClusterLink[]; flows: ClusterFlow[]; coverage: ClusterCoverage; limitations: string[];
+};
+export type ClusterExpand = {
+  chain: string; seed: string; rpc_calls: number; candidates_skipped_already_ingested: number;
+  runs: { address: string; role: string; status?: string | null; rpc_calls?: number | null; message?: string | null }[];
 };

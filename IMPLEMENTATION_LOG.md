@@ -4,6 +4,397 @@ Entries are newest first. Each entry records what was done, how it was verified,
 
 _Rebuilt on 2026-11-21 (see the first entry). This file is the union of the two histories that a faulty rebase had collapsed to 18 lines: the upstream log at `9765710` (1186 lines) and the local Detective, strategies, curation and graph-explorer entries from `8e9112c`. Entries inside the upstream block keep their original text; only their order was normalised to newest first._
 
+## 2026-12-02 — Frontend pages reorganized: Providers with state chart and sortable table, Chains regrouped
+
+**What.** Improved usability of the Providers and Chains pages to handle growing provider registries and make key information scannable.
+
+**Done.**
+- **Providers page** (`frontend/src/pages/Providers.tsx`):
+  - Replaced single HTML table with `DataTable` component (sortable columns: provider, chain, status, configuration, last success).
+  - Added `providerStateSegments` function and stacked bar chart showing provider distribution by lifecycle state (healthy/degraded/unavailable/untested/disabled), displayed above the registry.
+  - Refactored `ProviderRow` into `ProviderActions` component for use inside table cells, moving health check and details disclosure into collapsible panels.
+  - Removed inline yes/no boolean helpers; now using semantic `Pill` components throughout.
+- **Chains page** (`frontend/src/pages/Chains.tsx`):
+  - Regrouped definition lists into two sections: "Network and head" (family, network, head number, head hash) and "Connection" (status pill, provider used, timestamps, usable providers, stored counts).
+  - Removed redundant adapter and connected boolean fields (derivable from other state).
+- **Tests** (`frontend/src/pages/providers.test.tsx`, `frontend/src/pages/chains.test.tsx`, `frontend/src/App.test.tsx`):
+  - Updated 5 test files to query by `role` and `aria-label` attributes (e.g., `getByRole("table", {name: "Provider registry"})`) instead of loose text matching.
+  - Added test: providers-by-state chart appears above the registry table.
+  - Added test: registry table sorts by "Last success" column with `aria-sort="ascending"`.
+  - New file: `frontend/src/pages/chains.test.tsx` (placeholder for future chain-specific tests).
+
+**Tests.** All 363 frontend tests pass (`npm test -- --run`, 39 test files, 53.48s).
+
+**Evidence.**
+- Vitest: 363 passed (363).
+- TypeScript: `tsc --noEmit` clean.
+- ESLint: clean.
+- Commit `db10032` pushed to `origin/claude/modest-fermi-0yklvj`.
+- Pull request #4 created, reviewed and merged.
+
+**Not done.** No backend changes. No new data fetching logic.
+
+## 2026-11-23 — Keyed REST integrations: CoinGecko, Etherscan V2, Dune (ADR-059, migration v25)
+
+**Owner instruction.** "Anything that requires a subscription, build backend and frontend and I will set it up."
+
+**Facts used** (official docs, checked 2026-11-23):
+- CoinGecko demo: `api.coingecko.com/api/v3` with `x-cg-demo-api-key`; pro: `pro-api.coingecko.com` with `x-cg-pro-api-key`.
+- Etherscan V2: `api.etherscan.io/v2/api` with `chainid` and `apikey`.
+- Dune: `api.dune.com/api/v1/query/{id}/results` with `X-Dune-Api-Key`.
+- These are recorded in `registry.toml` (`allowed_hosts`, `integration`, `attribution`, `requires_subscription`, sources).
+
+**Done.**
+- `HttpsTransport.request` (GET or POST, every guard).
+- `SourcesSettings` and worker switches.
+- `bip/sources/` (client, adapters, service), migration v25, `bip/api/routes/sources.py`, jobs and Setup catalogue entries.
+- Setup `check_path` and `requires_subscription`.
+- Frontend: Data sources page, Setup check and badge, fake routes and tests.
+- The migration tests moved to version 25.
+
+**Tests.** 15 backend tests (written first; first run after the implementation) and 3 frontend tests. Mutation checks:
+- host allow-list off, no daily cap, empty Etherscan answer treated as an error, any provider callable: each caught;
+- invalid price accepted: survived (the Decimal parse already rejects strings). A NaN case, which Python's JSON parser and Decimal both accept, now makes the `isfinite` check matter.
+
+**Evidence.**
+- Backend: `tests/sources tests/api tests/unit tests/stage2 tests/web` plus the outbox test, `623 passed`. `ruff check .` clean; `ruff format --check .` 363 files; `pyright` 0 errors.
+- Frontend: the affected Vitest files passed (24/24, then sources 3/3); `tsc` and ESLint clean.
+- **The full backend and frontend suites were not run for this commit** (the session's usage limit was reached). Run `make check-all` before relying on it.
+
+## 2026-11-23 — Lake export from the operational database into Silver Parquet
+
+**Why.** The lake (Stage 5) was complete but empty: ingestion writes SQLite. A bounded export makes the stored data available as columnar files for DuckDB analysis and gives real bytes-per-row figures once real data is stored.
+
+**Done (test-first: 6 tests, seen failing on the missing module).**
+- `LakeExporter` (`bip/storage/lake/export.py`): per-dataset id cursor in `app_metadata`, groups by chain and UTC day, writes through `LakeWriter` (disk guard, crash-safe, idempotent), and moves the cursor after the batch commits. A process-wide lock prevents overlapping runs.
+- `GET /system/lake` and `POST /system/lake/export` (`bip/api/routes/system.py`; the POST is admin by the default rule, and answers 503 `lake_unavailable` without the runtime).
+- The `lake_export` job and `workers.lake_export_enabled` / `lake_export_interval_minutes`; the Setup entry "Export to the Parquet lake".
+- Frontend: a `LakePanel` on the System page; client, types, fake route and test. The viewer-backup test now scopes its role-hint lookup to the Backups panel, because the lake panel shows the same hint.
+- Docs: ADR-055 addendum, a roadmap row, `docs/OPERATIONS.md`, the regenerated `docs/API_REFERENCE.md`.
+
+**Mutation checks.** Cursor never saved: 4 tests failed. No batch bound: 1 failed.
+
+**Real-process check of the Setup restart (ADR-056), run on loopback with a scratch data root.**
+- `python -m bip.api` on port 8765 reported `restart: {available: true}`.
+- `POST /setup/settings/workers.discovery_interval_minutes {"value": 45}` was then pending, with the running value still 60.
+- `POST /setup/restart` returned `{"restarting": true}`. The same process logged "restarting with the saved setup" and came back with pending `[]` and the value 45.
+- `<data_root>/config` was `drwx------` and `settings.json` was `-rw-------`.
+- The server was then stopped. This is the first check of the restart loop with a real uvicorn server; the earlier tests used a fake server.
+- README "Setup" now leads with the Setup page.
+
+**Evidence.** Full backend run `1405 passed in 747.66s (0:12:27)` (1399 before, 6 new). `ruff check .` clean; `ruff format --check .` 353 files formatted; `pyright` 0 errors. Frontend: `vitest run` 32 files / 309 tests passed; `tsc --noEmit` and `eslint .` clean.
+
+## 2026-11-23 — Web feeds (ADR-058, roadmap Stage 14 part, migration v24)
+
+**Why.** The acquisition fetcher was built but unused. Stage 14 asks for polite web collection and announcement feeds, and the owner wants to configure sources from the UI.
+
+**Two things found before wiring.**
+- `UrllibTransport` follows redirects and has no private-address guard. It is not used for feeds; `HttpsTransport.get` was added instead, with `post_json` and `get` sharing one guarded `_exchange`.
+- The Nitter adapter scrapes X/Twitter through a third party. It is left unwired (CLAUDE.md §2.4).
+
+**Done.**
+- `HttpsTransport.get`. `Fetcher` gains `user_agent` and `validators=` (a conditional GET from stored validators; a 304 with validators is `not_modified`). `parse_feed` handles RSS and Atom.
+- `WebSettings` (`BIP_WEB__*`: feeds validated as public https, a contact pattern, caps) and `workers.web_feeds_enabled` / `web_feeds_interval_minutes`.
+- Migration v24: `web_feed_state` and `web_feed_items`.
+- `bip/web/service.py` (`FeedService`) and `bip/web/transport.py` (`HardenedFetchTransport`).
+- Routes `GET /web/feeds`, `GET /web/items`, `POST /web/feeds/refresh` (admin by the default rule), and the `web_feeds` job.
+- Setup entries `web.feeds`, `web.contact` and `workers.web_feeds_enabled`.
+- Frontend: `WebFeeds.tsx` (`/web`, nav "Web feeds"), client, types, fake routes and test.
+- Two migration tests moved from version 23 to 24. The v22 rollback test now deletes every migration row from 23 up.
+
+**Tests.** `tests/web/test_feeds.py` (13). It was written before the implementation, but its first run came after it. Mutation checks: robots ignored, no dedupe, validators dropped and no item cap were each caught. Allowing `http` feeds and the transport allowing `http` both survived, because `validate_url` already refuses `http`. `wss://` cases were added (`validate_url` allows `wss`), and both mutations then failed 1 test each.
+
+**Evidence.** Full backend run `1399 passed in 820.92s (0:13:40)` (1386 before, 13 new). `ruff check .` clean; `ruff format --check .` 351 files formatted; `pyright` 0 errors. Frontend: `vitest run` 32 files / 308 tests passed; `tsc --noEmit` and `eslint .` clean. No live feed was fetched.
+
+## 2026-11-23 — Lake storage layer Part B: Parquet codec, DuckDB reader, measurement
+
+**Install.** The owner ran `uv add --group lake pyarrow duckdb` on 2026-11-22; it failed on DNS (`files.pythonhosted.org`). Once the host resolved, the same command was run in the session and installed duckdb 2.0.1 and pyarrow 26.0.1. `pyproject.toml` bounds them (`<3`, `<27`) and makes `lake` a default group (so CI's `uv sync --locked` installs it). `uv.lock` was regenerated with `uv lock`, not edited.
+
+**Design check before coding.** DuckDB 2.0 with `allowed_directories` still let `COPY ... TO` write inside the allowed directory. With external access disabled entirely and the files registered as a pyarrow dataset, reads, writes and `ATTACH` were all refused while the registered table stayed queryable. The reader uses the second form.
+
+**Done.**
+- `parquet.py`: `ParquetCodec`, `arrow_schema`.
+- `reader.py`: `LakeReader`, `TableRef`.
+- `runtime.py`.
+- `datasets.py`: `TRANSACTIONS`, `TRANSFERS`, `measure_bytes_per_row`.
+- `bip/tools/lake.py`: a `measure` subcommand.
+- `LakeQueryError` in `bip/core/exceptions.py`.
+- The pyarrow files carry a file-level pyright directive (pyarrow ships without types); strict mode is unchanged elsewhere.
+
+**Tests.** `tests/storage/test_lake_parquet.py` (11) and `tests/storage/test_lake_measure.py` (4). They were written first; the measure tests were seen failing (import error), while the codec and reader tests passed on their first run. Four mutations were each caught:
+- external access left on: 1 failed;
+- no size check: 1;
+- no schema-fingerprint check: 1;
+- reading every manifest entry instead of the committed ones: 2.
+
+**Measurement.** `uv run python -m bip.tools.lake measure` on this machine's database: `data_origin: unknown`, 0 transactions, 0 transfers, so no figure. No real-data bytes per row exists yet.
+
+**Evidence.** Full backend run `1386 passed in 788.79s (0:13:08)` (1368 before, 3 continuous-training tests and 15 lake tests new). `ruff check .` clean; `ruff format --check .` 345 files formatted; `pyright` 0 errors. No frontend change in this step.
+
+## 2026-11-23 — First administrator from the sign-in page (ADR-057)
+
+**Why.** With sign-in required, the only way to create the first user was `python -m bip.tools.users` on the server, which gets in the way of setting up from the web app. An open form would let anyone who reaches the page first take the instance.
+
+**Done (test-first: 8 tests seen failing).**
+- `bip/security/bootstrap.py`: `FirstAdminCode` (0600 file, constant-time check, rotation after 5 failures, single use).
+- At startup, when sign-in is required and no user exists, `create_app` writes the code and logs its path.
+- `POST /auth/bootstrap` in `bip/api/routes/auth.py`:
+  - under a lock it re-checks that no user exists, then checks the code, creates the admin, consumes the code and signs in;
+  - sign-in was factored into `_signed_in`, shared with `login`;
+  - `access.PUBLIC_PATHS`, the frontend mirror and the protection middleware's login rate limiter and audit exemption now include the route.
+- `tests/unit/test_api_reference.py`: the public-mutation allowlist gains `/auth/bootstrap`, with a pointer to ADR-057.
+- Frontend: `SignIn.tsx` has a `FirstAdmin` form, with `bootstrapAdmin` in `auth/actions.ts`, `api.bootstrap`, the fake backend route and the access test rows.
+- Docs: ADR-057, the `docs/OPERATIONS.md` first-administrator paragraph, the regenerated `docs/API_REFERENCE.md`.
+
+**Mutation checks:**
+- ignoring the code: 2 tests failed;
+- not consuming it: 1 failed;
+- no rotation: 1 failed;
+- dropping the `has_users` re-check: 0 failed at first. That path (a user created with the CLI while the API runs) was untested; the new test makes it fail 1.
+
+**Evidence.** Full backend run `1368 passed in 831.86s (0:13:51)` (1359 before, 9 new). That run predates the continuous-training route, whose tests, together with the bootstrap, API reference and ML-optional tests, passed 19/19 afterwards. `ruff check .` clean; `ruff format --check .` 339 files formatted; `pyright` 0 errors. Frontend: two consecutive `vitest run` passes, 31 files / 307 tests each; `tsc --noEmit` and `eslint .` clean.
+
+**Also in this commit.**
+- **Continuous retraining status.** `GET /ml/continuous` (read-only: switch, gate parameters and last decision per model kind and chain; an unreadable stored decision is reported, not a crash). It comes with 3 tests (`tests/api/test_continuous_api.py`, seen failing first) and a "Continuous retraining" panel on the Models page (a Vitest case in `stage4.test.tsx`). Importing `bip.ml.continuous` from the routes keeps the ML-optional install working (`test_ml_optional.py` 5/5).
+- **Two frontend flakes fixed (test code only).**
+  - `research/runpage.test.tsx` "reruns as a new linked run" raced: `findByLabelText("location")` resolved on the existing element before the rerun navigated. It now waits for the text. It had failed 2 of 3 full runs just before the fix.
+  - `App.test.tsx` "navigates between all sections" clicks all 27 navigation entries and hit the default 5 s timeout under load. It now has a 20 s budget.
+
+## 2026-11-23 — Setup from the web app (ADR-056)
+
+**Owner goal.** "Complete the entire backend and frontend; if you need keys or APIs, leave that to me. I will set up the backend from the frontend UI."
+
+**Done.**
+- **Store** (`bip/config/store.py`): `ConfigStore` (atomic 0600 writes in a 0700 directory, symlinks refused, a corrupt file is an error), `LayeredEnviron` (the environment first, never both a store value and an environment `<NAME>_FILE`), `load_effective_settings` (allowlisted overrides minus environment-set fields; invalid overrides are reported, not fatal) and `validate_override`.
+- **Catalogue** (`bip/config/setup_catalog.py`): 24 editable settings. Binding, authentication, paths and limits are excluded.
+- **API** (`bip/api/routes/setup.py`): `GET /setup`, `POST`/`DELETE /setup/secrets/{name}`, `POST`/`DELETE /setup/settings/{key}` and `POST /setup/restart`. `access.ADMIN_ANY` now covers `/setup` (server and frontend mirror).
+  - Provider URLs are checked against the registry host allow-list.
+  - Telegram needs its chat id and token before it can be switched on, and its token cannot be removed while it is switched on.
+  - Every change is audited by name.
+- **Wiring.**
+  - The router, the Telegram secret lookup and the AI provider factory now read `LayeredEnviron`, so provider keys apply live.
+  - Telegram switched on from the page without a token is skipped with a warning instead of stopping startup.
+  - `bip/api/lifecycle.py` and the `python -m bip.api` loop restart the server in place.
+- **Frontend.** `Setup.tsx`, client calls, types, a route, a nav entry under the system group, styles and fake-backend routes. `Settings.tsx` shows the real sign-in mode (it said "Not implemented").
+- **Docs.** ADR-056, a "Setup from the web app" section in `docs/OPERATIONS.md`, and the regenerated `docs/API_REFERENCE.md`.
+
+**Tests.** `tests/unit/test_config_store.py` (13), `tests/api/test_setup_api.py` (15), `frontend/src/pages/setup.test.tsx` (4).
+- The store and API tests were written before their implementations, but their first run came after the implementation. Only the `checkable` flag test was seen failing before its change.
+- Five mutation checks were each caught by a test: the store shadowing an environment `_FILE`, no provider host check, Telegram without a token, the store beating the environment, and a non-editable key being applied.
+
+**Rulings** (decisions taken without a separate owner answer, with their cost if wrong)
+- Keys are kept in a server-side 0600 file, not in SQLite: a database backup or copy never carries keys. Cost if wrong: keys need their own backup.
+- Reads of `/setup` are admin-only, because they reveal which accounts are configured. Cost if wrong: analysts cannot see provider set-up status there (`/providers` still shows it).
+
+**Evidence.** Full backend run `1359 passed in 654.60s (0:10:54)` (1331 before, 28 new). `ruff check .` clean; `ruff format --check .` 337 files formatted; `pyright` 0 errors. Frontend: `vitest run` 31 files / 302 tests passed (including `research/runpage.test.tsx`, which was flaky earlier); `tsc --noEmit` and `eslint .` clean. `docs/API_REFERENCE.md` regenerated; its test passes.
+
+## 2026-11-22 — Solana discovery and memory context (M6, narrowed)
+
+**Why.** M6 (from the 2026-11-13 audit) is that Solana has fewer detectors and memory sources. The Solana collector already stores program payers and pool mint pairs in `solana_discoveries.detail_json`, but discovery and memory used them only as display detail.
+
+**Done (test-first; all 9 initial tests seen failing).**
+- **`bip/discovery/detectors.py`: `solana_new_entities` version 2.**
+  - Repeat-payer count over the baseline window, magnitude `0.3 + 0.7·(n−1)/9`.
+  - Unseen pool mints: the earliest stored pool per mint, at or before the evaluation time, through a JSON-string match re-checked on the parsed row; magnitude 0.6 or 0.25.
+  - Mint-initialised-earlier links: +0.1, and the mint signature is added to the evidence.
+  - Kind-specific caveats: the payer may not be the developer, and a launch pattern is not proof.
+  - The registry limitations are updated.
+- **`bip/intel/memory.py`.** The Solana phase asserts `deployed_by` (payer, with basis) for programs and `pool` (protocol, both mints) for pools, and creates the mint token entities. The aggregate phase adds `role:deployer` with `programs_deployed` for Solana payers, bounded to 1,000 rows.
+- **Docs.** `docs/SIGNALS.md`: the detector row is updated. The "Not implemented" paragraph is corrected: it still said Solana program and pool detection were missing.
+
+**Mutation checks** (each change was restored afterwards):
+- removing `block_time >= since` from the payer count: 1 test failed;
+- replacing the unseen-mint test with `True`: 1 test failed;
+- dropping the "mint slot before pool slot" rule: no test failed at first, because the existing case placed the mint after the evaluation time, where the query bound already hid it. `test_a_mint_initialised_after_its_pool_is_not_linked` was added, and the mutation then failed 1 test.
+- The `block_time <= now` bounds inside the two pool and mint lookups are defensive only: a candidate is never after the evaluation time and the lookups compare earlier slots, so no output test can catch them.
+
+**Rulings** (decisions taken without a separate owner answer, with their cost if wrong)
+- No Solana holder-concentration detector. Stored SPL transfers name token accounts, not owners, so AMM vault accounts would dominate net inflow and produce systematic false signals. Cost if wrong: a missing signal until owners or vault accounts are stored.
+- The program payer is recorded as the "deployer" under the existing fact key, with an explicit basis, rather than under a new key. Cost if wrong: a reader ignoring the basis could equate the payer with the developer; the basis and the caveat say otherwise.
+
+**Evidence.** Full backend run `1331 passed in 627.29s (0:10:27)` (1321 before, 10 new). `ruff check .` clean; `ruff format --check .` 329 files formatted; `pyright` 0 errors. The related suites (`tests/discovery`, `tests/collector`, `tests/api/test_memory*.py`, `tests/preview`) passed 282/282 before the full run. No frontend change.
+
+## 2026-11-22 — Strategy outputs: remove invented facts and the copy recommendation
+
+**Why.** The strategy heuristics had one shallow unit test and one API test. Reading them before adding tests showed outputs that break CLAUDE.md §2.7, §2.11 and §2.12 and ADR-024, so tests pinning the old behaviour would have locked those claims in:
+- `upgrade_authority_held: True` and `github_linked: False` were constants;
+- `funder` was `transactions[0].from_address`, normally the wallet itself;
+- `recommendation: "moderate_copy"` came from a transaction count alone;
+- every transaction without a recipient counted as a contract deployment, which is every Solana transaction;
+- the `unknown` classification lacked the `metrics` the page reads (a page crash).
+
+**Done (test-first).**
+- `tests/stage5/test_strategy_honesty.py`: 10 tests, all seen failing before the change.
+- `bip/strategies/evidence.py`: a shared deployment rule, under which only a recorded `created_contract` from the wallet counts. An EVM transaction with no recipient and no recorded contract counts as `unconfirmed_creations`, and Solana never does.
+- All four outputs carry `evidence_class: "hypothesis"` and `limitations`.
+- `lead` replaces `recommendation`.
+- `first_transfers` (sorted by time) replaces `early_entries`.
+- The unchecked facts are `null` and listed in `not_checked`.
+- The funder is the earliest inbound native sender, as a hypothesis, or `null`.
+- The two older tests were updated to the renamed fields.
+- Frontend: the types, the fake backend fixture and `Strategies.tsx` were updated. Each panel shows its evidence label and limitations. "Copy Trade Score" is now "Activity Score", and the panels are renamed for what they compute. A new `strategies.test.tsx` has 3 tests.
+
+**Rulings** (decisions taken without a separate owner answer, with their cost if wrong)
+- Removed the `recommendation` and `early_entries` response fields instead of keeping misleading names. Cost if wrong: an external API consumer would break. None is known; the bundled page is updated.
+- Kept the existing score formulas, now labelled hypotheses, rather than inventing new ones. Cost if wrong: the scores remain uncalibrated, which the limitations state.
+
+**Evidence.** Full backend run `1321 passed in 724.33s (0:12:04)`. `ruff check .` and `ruff format --check .` (327 files) clean; `pyright` 0 errors. Frontend: `tsc --noEmit` and `eslint .` clean; `strategies.test.tsx` 3/3.
+- A full `vitest run` gave 297/298, then 296/298 on a second run. The failures were in `src/pages/research/runpage.test.tsx` ("lists persisted runs on the research index", and in the second run also "reruns as a new linked run..."). That file passed 7/7 alone twice. It was already recorded as a full-run timing flake on 2026-11-22, and this change does not touch it, so it is not fixed here; its flakiness remains open.
+
+## 2026-11-22 — Leak tests for the as-of discovery upper bounds
+
+**Why.** The 2026-11-14 entry recorded that only the `_tx_rows` upper bound had a leak test. The other bounds (large transfers, holder concentration, pools, both reserve queries, Solana discoveries, common funding) were untested, so a regression could let rows stored after the evaluation time into a historical run.
+
+**Done.** `tests/discovery/test_as_of_bounds.py` (5 tests) calls each as-of-capable detector with `now=AS_OF` over rows just before and just after it. A mutation check deleted each `<= ctx.now` line in `bip/discovery/detectors.py` in turn and restored the file afterwards:
+- `large_transfers` (line 197), `new_liquidity_pool` (517), `pool_reserve_change` series (706), `solana_new_entities` (934) and `common_funding_source` (1006): each made its test fail;
+- `pool_reserve_change` pool selection (694): all tests still passed, as expected. It only chooses which pools to read, and their rows are re-read under the series bound. Its only effect is through the 500-pool cap. This is documented in the test module.
+- `holder_concentration` was not tested: it is not as-of capable, so as-of runs skip it.
+
+**Evidence.** `tests/discovery`: `149 passed in 84.61s`. ruff and pyright clean on the new file. No production code changed.
+
+## 2026-11-22 — Lake storage layer, roadmap Stage 5 Part A (standard library)
+
+**Done.** Plan: `docs/superpowers/plans/2026-11-22-lake-storage.md`. ADR-055 (Proposed).
+- `bip/storage/lake/`: `schema.py`, `partition.py`, `manifest.py`, `writer.py`, `integrity.py`, `compaction.py`; `bip/tools/lake.py`; `StorageIntegrityError` and `RowValidationError` in `bip/core/exceptions.py`.
+- Tests: `tests/storage/` (63 tests). The schema tests were seen failing (import error) before the implementation. The manifest, writer and compaction tests passed on their first run, so three mutations were made by hand afterwards, and each one was caught:
+  - letting an uncommitted file be overwritten: `test_an_existing_file_with_different_content_is_never_overwritten` failed;
+  - ignoring `supersedes`: 2 tests failed;
+  - not closing a torn manifest line: `test_torn_trailing_line_is_ignored_and_the_next_append_starts_a_new_line` failed.
+- Crash tests run a child process that dies with `os._exit(137)` at `encoded`, `placed` or `committed`. Before the commit, nothing is committed, the leftover shows as a warning (stale temp or unreferenced file) and a re-run adopts it. After the commit, a replay adds nothing.
+
+**Blocked.** `uv add --group lake pyarrow duckdb` (owner-approved 2026-11-22) was refused by the session's permission classifier. No dependency was installed, and `pyproject.toml` and `uv.lock` are unchanged. Part B (Parquet codec with zstd, DuckDB reader, bytes per row on real data) waits for that install.
+
+**Rulings** (decisions taken without a separate owner answer, with their cost if wrong)
+- Superseded files are kept, and crash leftovers are reported, not removed: the platform does not delete without approval. Cost if wrong: disk use until a retention step exists.
+- Single-host advisory `flock`. Cost if wrong: a network filesystem would need another lock.
+- The JSON-lines codec lives under `tests/` only, so production cannot silently write non-Parquet files. Cost if wrong: none until Part B.
+
+**Evidence.** Full backend run `1306 passed in 719.13s (0:11:59)`. `ruff check .`: All checks passed. `ruff format --check .`: 324 files already formatted. `pyright`: 0 errors, 0 warnings, 0 informations. No frontend change, so the frontend checks were not run.
+
+## 2026-11-22 — Telegram alert delivery (Stage 12 alert channel)
+
+**Done.** Plan: `docs/superpowers/plans/2026-11-22-telegram-alerts.md`. Owner decision 2026-11-22: Telegram bot. ADR-054 (Proposed).
+- Task 1 (`9de96d0`): corrected the roadmap progress table. It had listed UI milestones B to E as not started; B is now Partial, with the missing pieces named, and C to E are Done. The 2026-11-22 owner decisions are recorded.
+- Task 2 (`1862100`): migration v23 adds the `alert_deliveries` outbox. `DiscoveryService(external_channels=...)` writes `pending` rows inside the alert transaction, with no network I/O.
+- Task 3 (`5408594`): `TelegramChannel`, plus `DeliveryOutcome`, `ExternalChannel` and `format_alert_text`. The response mapping only counts 2xx with `ok: true` as delivered. A 429 honours `retry_after`; 5xx, transport errors and non-JSON bodies are retried; other 4xx are permanent. The token is checked against a strict pattern before use, registered for redaction, and kept out of every error.
+- Task 4: `AlertDispatcher` (at-least-once, single-run lock, backoff capped at 1 h, per-run limit and send spacing); `AlertSettings` (`BIP_ALERTS__*`); `BIP_TELEGRAM_BOT_TOKEN` added to the ADR-053 allowlist; app wiring (refuses to start when enabled without a token); the `alert_delivery` job; `POST /alerts/channels/telegram/test`; docs (`OPERATIONS.md`, `PROVIDER_REGISTRY.md`, `.env.example`, regenerated `API_REFERENCE.md`).
+
+**Provider facts** fetched 2026-11-22: `sendMessage` text 1-4096 characters (core.telegram.org/bots/api, sendMessage); one message per second per chat and 20 per minute in groups (core.telegram.org/bots/faq).
+
+**Rulings** (decisions taken without a separate owner answer, with their cost if wrong)
+- Task 1: committed the untracked plan file with the roadmap fix, because the roadmap row links it. Cost if wrong: none.
+- Task 1: Milestone B is marked Partial, because named components and the graph list view are absent. Cost if wrong: wording.
+- Task 2: the v22-to-v23 test builds a database with an alert, drops the outbox table and the v23 row, then migrates. Cost if wrong: low.
+- Task 3: `redact` in the plan is `redact_text`; the channel also replaces its own token explicitly. Cost if wrong: none.
+- Task 3: truncation counts UTF-16 units, which is how Telegram counts characters. Cost if wrong: emoji-heavy titles are cut slightly shorter.
+- Task 3: a refused redirect retries like other transport errors; a status below 200 is permanent. Cost if wrong: one wasted retry.
+- Task 4: the dispatcher selects only rows for configured channels, so rows for an unconfigured channel are counted as `skipped` but cannot use up the per-run limit. Cost if wrong: none.
+- Task 4: the dispatcher lock is a public `lock` attribute, so the concurrency test can hold it. Cost if wrong: naming.
+- Task 4: a huge `retry_after` is capped at 1 h like the backoff. Cost if wrong: an early retry that gets another 429.
+- Task 4: `create_app(alert_channels=...)` lets tests inject a fake channel. The chat-id pattern lives in settings and is shared with the channel, to avoid a config→discovery import. Cost if wrong: none.
+- Task 4: `test_only_in_app_delivery_is_available` now expects `telegram` under `unavailable`. Cost if wrong: none.
+- Task 4: ran `ruff format` on the plan markdown, because ruff formats its Python snippets. Cost if wrong: none.
+
+**Checks** (2026-11-22)
+```
+$ uv run ruff check .            -> All checks passed!
+$ uv run ruff format --check .   -> 308 files already formatted
+$ uv run pyright                 -> 0 errors, 0 warnings, 0 informations
+$ uv run pytest -q               -> 1240 passed in 739.53s (1243 after the review fix, 711.35s)
+$ npm run lint && npm run typecheck -> clean
+$ npx vitest run src/pages/alerts.test.tsx -> 12 passed
+```
+
+**Final review:** self-review of the whole branch (no reviewer subagent was requested), checked against the plan's Review Focus list.
+- Fixed (Important): `POST /alerts/channels/telegram/test` fell under the analyst pattern `^/alerts/`, although it contacts Telegram, and `bip/api/access.py` makes every external contact admin-only. An analyst could also have spammed the chat. It is now admin-only through `ADMIN_WRITE`. Test: `test_access_policy[POST-/alerts/channels/telegram/test-admin]`, RED then GREEN.
+- Deferred (minor): Telegram enabled with `BIP_WORKERS__ENABLED=false` queues rows that are never sent, and nothing warns at startup (documented in `OPERATIONS.md` only).
+- Deferred (minor): the dispatcher lock is per process. Several API worker processes could each send the same due row once (still at-least-once).
+- Deferred (minor): the Alerts page has no "send test message" button; the endpoint is API-only.
+
+**Not done.** No bot exists and nothing was sent live. The owner must create the bot and set the variables (`docs/OPERATIONS.md`).
+
+## 2026-11-22 — Hardening fixes
+
+**Done.** Plan: `docs/superpowers/plans/2026-11-22-hardening-fixes.md`.
+- Task 1 (`84e9c05`): stdlib Keccak-256 in `bip/core/keccak.py`. The sponge is tested against `hashlib.sha3_256` (padding `0x06`) across block boundaries, plus known Keccak vectors.
+- Task 2 (`7997753`): `evm_address` rejects mixed-case addresses with a wrong EIP-55 checksum. One fixture had an invented mixed-case address and now uses a valid checksum.
+- Task 3 (`73560ad`): `unknown_bip_variables` plus a check in `load_settings`, and ADR-053 (Proposed). The allowlist was widened beyond the plan to cover `BIP_E2E_*` and `BIP_API_URL`, which the frontend e2e harness passes to the API it starts, and `<NAME>_FILE` for any known name. `test_unknown_nested_key_is_refused` already held before the change, because nested models use `extra="forbid"`.
+- Task 4: `frontend/src/pages/Strategies.tsx` types its error state as `ApiError | null` instead of `any`. That `any` was the ESLint failure in CI. Corrected `CURRENT_STATE.md`, which still listed M1–M5 as open.
+
+**Checks.**
+```
+$ uv run ruff check .            -> All checks passed!
+$ uv run ruff format --check .   -> 302 files already formatted
+$ uv run pyright                 -> 0 errors, 0 warnings, 0 informations
+$ uv run pytest -q               -> 1183 passed in 552.56s (0:09:12)
+$ M1/M4 recheck: tests/security/test_http.py -k "local_mode or allowed_hosts or foreign_origin" -> 4 passed; tests/discovery/test_pipeline.py -> 22 passed; discovery_lock present in discovery.py and entities.py
+$ npm run lint                   -> clean (after the Strategies fix; was 1 error)
+$ npm run typecheck              -> clean
+$ npx vitest run                 -> 2 failed | 293 passed (295); the two (App.test.tsx "navigates between all sections" 5 s timeout, runpage.test.tsx rerun location) pass alone: 2 files, 24 passed
+$ gh run list                    -> last 3 runs (up to 2419bb0) failed: Pyright (fixed in d1e77ea) and ESLint (fixed here)
+```
+
+**Not done.** CI has not yet run on these commits. The two Vitest timing flakes are not fixed. `Strategies.tsx` was already not Prettier-formatted, and Prettier is not in CI.
+
+## 2026-11-21 — Controlled continuous retraining (Task 3)
+
+**Done.** `bip/ml/continuous.py` adds `ContinuousTraining`: per chain it counts filtered eligible examples (`Trainer.eligible_examples`), skips when fewer than `continuous_min_new_examples` are new since the count stored at the last decision (missing or garbled stored count is 0), otherwise fits a challenger without registering it and applies the promotion gate (no champion: promote; champion `feature_version` differs: promote with reason `feature version changed`; else re-score the champion on the challenger's test split and promote only if macro PR-AUC is not lower and Brier is within `promotion_brier_tolerance`, both over the labels both models score). `Trainer.train` is now `fit` (evaluate without registering, returns a `Challenger`) plus `register` (the unchanged registry path) or `reject` (run closed as `succeeded` / `challenger not promoted` with metrics, never inserted in `ml_models`). `ClassificationService.active_model` serves the newest `trained` row, so a rejected challenger cannot be served (tested through `/ml/models` and classify). Signal ranking: when new human review outcomes reach the minimum, the existing `SignalRanking.evaluate` runs once and a decision is recorded per chain. Job `ml_continuous_training` (`bip/ops/jobs.py`) is registered only when `continuous_training_enabled`, uses `continuous_interval_hours`, `contacts_providers=False`, and takes `train_lock` (wallet) and `analysis_lock` (ranking), the same locks as the manual routes. State is in `app_metadata` keys `ml:continuous:<kind>:<chain>:examples` and `:last_decision`; no migration. 21 new tests in `tests/stage5/test_continuous_training.py`.
+
+**Checks.**
+```
+$ uv run ruff check bip tests
+All checks passed!
+$ uv run ruff format --check bip tests
+264 files already formatted
+$ pyright (whole repo)
+3 errors (all in tests/stage2/test_free_provider_expansion.py, pre-existing)
+$ uv run pytest -q
+1155 passed in 718.72s (0:11:58)
+```
+Pyright was run with `extraPaths` set to the worktree, because the venv's editable install points at the main checkout.
+
+**Not done.** No API or UI for the decisions (Task 4). The champion/challenger better and worse cases fake only `score_champion`; the real re-scoring path has its own test. No task review was run.
+
+## 2026-11-21 — ML training filters: applied in both trainers (Task 2)
+
+**Done.** `Trainer` (`bip/ml/training.py`) maps each stored (example, label) to a `Candidate` and runs `run_pipeline` before the data gate, so the gate counts filtered data. A label is kept only if its candidate survived; examples left with no labels are dropped. A reviewer-accepted weak or inferred label trains with status `analyst_reviewed` and keeps its real source. The report is stored in `dataset_json["filters"]` (also on `insufficient_data` runs) and included in the dataset hash. The synthetic path records `"filters": "not_applied_synthetic"`. `SignalRanking` (`bip/ml/signal_ranking.py`) maps labelled snapshots to `Candidate`s: the label is the human review outcome, `label_time` is the latest human decision time (caller-supplied experimental labels have none), and the features are the snapshot features. The filters run before the split and readiness gate. The report is returned as `filters`, saved in the run's summary JSON and included in its dataset hash. Timestamps are made timezone-aware and features are passed as floats or `None`. New tests: `tests/stage5/test_training_filters.py` (6) and 3 in `tests/discovery/test_signal_ranking.py` (machine label excluded, accepted weak label kept, incomplete example excluded and counted, post-review snapshot excluded as leakage, report persisted, synthetic path untouched). No existing test needed a count change.
+
+**Checks.**
+```
+$ uv run ruff check bip tests
+All checks passed!
+$ uv run ruff format --check bip tests
+262 files already formatted
+$ uv run pyright bip/ml tests/stage5/test_training_filters.py tests/discovery/test_signal_ranking.py
+0 errors, 0 warnings, 0 informations
+$ uv run pytest -q
+1134 passed in 1217.76s (0:20:17)
+```
+
+**Not done.** Continuous retraining (champion/challenger, Task 3) and the endpoint/UI (Task 4) are not started. Pyright was run on the touched paths only, not the whole repo. No task review was run on this diff.
+
+## 2026-11-21 — Free provider expansion: owner onboarding checklist, ADR-052 and state docs
+
+**Done.** Across the branch `providers-expansion`: seven RPC-or-catalogue entries in the first batch (`validationcloud-eth`, `validationcloud-sol`, `ankr-sol`, `dwellir-eth`, `blockpi-eth`, `nodereal-eth` with adapters; `infstones-eth` catalogue only), then `chainbase` and `routescan` as catalogue entries, and a note on `infura-eth` that Infura Solana is limited to select customers. `dwellir-sol` was skipped (no Solana offering found). In this task: `docs/PROVIDER_ONBOARDING.md` (owner checklist: owner creates accounts and keys personally, no automated signups, keys only in `.env`, verify with the budgeted probe; Dune and Bitquery listed as not recommended), a second-batch section in `docs/PROVIDER_REGISTRY.md`, ADR-052 (Proposed), `CURRENT_STATE.md`. Review follow-ups: added the source URLs behind the `chainbase` and `routescan` notes to their `sources`; dropped the routescan "incompletely indexed" caveat because the research file names no page for it; removed a tautological `checked == len(ADAPTER_IDS)` assertion from the placeholder-host test. The plan file `docs/superpowers/plans/2026-11-21-free-provider-expansion-plan.md` is committed.
+
+**Checks (run after the final edit, offline).**
+```
+$ uv run --offline ruff check bip tests
+All checks passed!
+$ uv run --offline pyright bip/providers
+0 errors, 0 warnings, 0 informations
+$ uv run --offline pytest tests/stage2 -q
+137 passed in 166.15s (0:02:46)
+```
+
+**Not done.** No account or key was created, no live request or probe was made, so no new provider capability is verified; all facts are `search_derived`. Terms of several new providers were not reviewed in full. No adapter for Dune or Bitquery. The full test suite, frontend checks and `ruff format --check` were not re-run for this documentation and registry-data change.
+
+## 2026-11-21 — ML training filters: framework and seven filters
+
+**Done.** `bip/ml/filters.py`: `Candidate` (generic adapter every trainer maps to), `FilterStep`/`StepResult`, the seven filters in fixed order (`human_verified`, `point_in_time`, `finite_values`, `feature_completeness`, `label_conflict`, `deduplicate`, `per_entity_cap`) and `run_pipeline(items, settings, now) -> (kept, report)`. The report is deterministic JSON (input sorted by key first, so shuffled input gives the same report), runs only `settings.filters.enabled` and always in pipeline order. `None` is missing, never 0; nothing is imputed. `MLSettings` gains `filters` (`enabled`, `max_missing_fraction` 0.5, `max_examples_per_entity` 5) and the flat `continuous_*` / `promotion_brier_tolerance` fields (defined only; used by a later task). Machine-origin set (`MACHINE_ORIGIN`) cites `training.py`, `research/engine.py` and the `entity_label_source` constraint; any status outside `labels.TRAINABLE` is also dropped (conservative). Tests: `tests/stage5/test_ml_filters.py` (42). Trainers are not wired yet.
+
+**Checks.** `uv run ruff check .`: All checks passed!; `uv run ruff format --check .`: 293 files already formatted; `uv run pyright`: 0 errors, 0 warnings, 0 informations; `uv run pytest -q`: `1101 passed in 597.40s (0:09:57)`.
+
 ## 2026-11-21 — Provider catalogue additions, live probe and synthetic ML evaluation
 
 **Done.** Nine providers added to `bip/providers/registry.toml` as catalogue entries with no adapter (chainstack, drpc, getblock, moralis, coingecko, birdeye, solscan, dune, bitquery). Each cites official sources with `documentation_checked = 2026-11-21`. Birdeye and Solscan free limits are recorded as unverified (not published on the pages read). Dune and Bitquery have no free API tier and are marked "do not configure". `.env.example` has commented placeholders; `docs/PROVIDER_REGISTRY.md` has a section. No keys exist and none were written to `.env` (it does not exist). An earlier plan to mine the owner's Gmail was cancelled by the owner; four Gmail search calls were made, all failed ("needs to be connected"), and nothing was read.
@@ -1413,3 +1804,80 @@ $ gitleaks dir . / git --staged  -> no leaks found
 
 **Not done (by design)**
 - No installs, downloads, accounts, API calls to providers, or VPS changes.
+
+## Final-review fix wave (providers-expansion)
+
+- `validationcloud-eth` and `validationcloud-sol` set to `documentation_basis = "search_derived"`; test now expects every new entry to be `search_derived`.
+- Validation Cloud Solana archive wording in `docs/PROVIDER_REGISTRY.md` changed to unknown.
+- Chainbase uses the conservative 2 req/s in the registry and onboarding row; the 3 credits/s figure stays in notes.
+- `CURRENT_STATE.md` now gives the `.env`-loading probe command and notes `make probe` does not load `.env`.
+- `dwellir-eth` sources now include https://www.dwellir.com/ (the source of its second allow-listed host).
+- `ankr-sol` set to `archive = "no"` (facts: ledger keeps about 16 hours of history).
+
+- Checks: ruff "All checks passed!"; pyright "0 errors, 0 warnings, 0 informations"; pytest tests/stage2 "137 passed in 139.20s (0:02:19)".
+
+## 2026-12-01 — First run on the VPS and first live provider responses
+
+**Setup (no repo code changed).** `uv` 0.13.10 installed to `~/.local/bin` (user only); `uv sync --locked`, `npm ci`. Local `.env` from `.env.example` with `BIP_AUTH__MODE=required`, CORS origins for the phone URL, scheduler and backup job on, every provider-quota job off. API on 127.0.0.1:8000; built frontend served by `vite preview` over HTTPS (self-signed) on 0.0.0.0:8443 via a wrapper config outside the repo (`~/bip-run/`). Measured disk: 290 GB, 3% used (CLAUDE.md §3 says ~94% of 145 GB: out of date).
+
+**Fix.** `.env.example` set `BIP_COLLECTOR__MAX_RECEIPTS_PER_RUN=60`, which the collector validator rejects (20 + 1 + 60 + feed reserve = 158 > 150), so the API refused to start from the template. Set to 40 (the code default).
+
+**Checks.** ruff "All checks passed!"; pyright "0 errors, 0 warnings, 0 informations"; pytest "1424 passed in 1359.14s (0:22:39)"; ESLint and tsc clean; Vitest "312 passed (312)"; `npm run build` succeeded. `make e2e` not run.
+
+**Live network (first real provider answers).**
+- `live_smoke`: publicnode-eth ok (chain id 0x1, head 26534533); solana-public ok (genesis hash matches, health ok, head slot 476124368).
+- `probe`: event_logs / erc20 / erc721 transfer logs supported on publicnode-eth for a single block.
+- **Finding:** publicnode-eth refuses address-less `eth_getLogs` over more than one block ("Please specify an address in your request…", classified `range_too_large`; 1 block ok, 10 and 100 refused). Ethereum wallet ingestion uses topic-only Transfer queries, so with PublicNode as the only keyless Ethereum provider it splits to single blocks and ends `partial` with `budget_exhausted` and nothing stored. Ethereum wallet history needs a credentialed provider.
+- `POST /discovery/collect/ethereum`: succeeded, 20 finalized blocks, 111 calls, 7 contract creations, 26 large transfers, 512 new tokens.
+- `POST /discovery/collect/solana`: partial after 6 slots, HTTP 429 from solana-public (handled, no gap recorded).
+- Solana wallet ingestion (USDC mint, limit 5): partial, 15 transactions, 9 transfers stored; `getTokenAccountsByOwner` refused for a mint address ("unrecognized Token program id").
+- Local jobs: discovery 57 new signals; relationships 38 new; backup written and verified.
+
+## 2026-12-01 — First real labels and first real (non-synthetic) model
+
+**Labels (account type only, verified on-chain).** 168 of 185 stored Ethereum addresses passed the feature-completeness filter (computed locally). The first 80 were checked with `eth_getCode` at finalized block 26534904 through BIP's router (82 calls, publicnode-eth): 63 EOA, 12 contract, 5 EIP-7702 delegated EOAs (left unlabelled). Imported 150 labels via `POST /ml/labels` (batches of 50; one 71 KB request exceeded the 64 KiB body limit and stored nothing): `smart_contract` and `externally_owned_account`, true/false per address, status `verified`, source `chain_state:eth_getCode`, source_ref = provider, block number and hash. No owner, operator or identity is implied. No label review was added (left to the owner).
+
+**Training.** `POST /ml/training-runs {"chain":"ethereum","source":"stored_labels"}`: succeeded, `wallet-classifier-ethereum 1.0.0`, status `trained`, data_kind `real`, 75 wallets, 0 dropped by filters, split by wallet 45/15/15 (out-of-time), dataset `79bb085c…`. Uncalibrated (<10 positives per split), so no validated thresholds; predictions are `low_confidence` only.
+- Test split: externally_owned_account precision 1.00, recall 0.64 (tp 9, fn 5, tn 1); smart_contract precision 0.17, recall 1.00 (tp 1, fp 5, tn 9; one positive only). Small sample: not a real-world accuracy figure.
+- Classification in the running app: wallets with ≥3 observed transactions get model scores (e.g. EOA 0.88/0.89, contract 0.69), all labelled uncalibrated low confidence; wallets with fewer abstain. These wallets were in the training data.
+- Observation: modelled account-type labels are returned under `behavioural_roles`, not `account_type`.
+
+**Provider behaviour.** After ~6 collector runs publicnode-eth answered `eth_getLogs` with HTTP 403; collection was stopped. `/system/health` now reports `degraded` / `no_healthy_provider`.
+
+## 2026-12-01 — Owner-supplied keyed providers configured and tried live on the VPS
+
+- Owner supplied keys for infura-eth, ankr-eth, alchemy-eth, dwellir-eth, blockpi-eth, alchemy-sol and validationcloud-sol. They are set only in the gitignored `.env` (0600) and in `~/bip-run/bip.env.production` (0600, outside the repo; ready for root to install as `/etc/bip/bip.env`). No key is in git.
+- One direct `eth_blockNumber`/`getSlot` request per key, then `POST /api/v1/providers/{id}/health-check` on each through the running API: all 7 `ok`. Ethereum providers reported network `0x1`, head block 26535384; Solana providers reported the mainnet genesis hash, head slot ~476172510. Latency 496–864 ms.
+- One capped manual collection per chain:
+  - Ethereum (router picked ankr-eth): 18 blocks (26534510–26534527), 78 RPC calls, 5353 transactions seen, 3 contract creations stored, 430 tokens seen (132 new). Status `partial`: block 26534528 hit the per-run receipt cap and resumes next run.
+  - Solana (router picked alchemy-sol): 10 finalized slots, 11 RPC calls, 2840 transactions seen, nothing above the storage thresholds. A gap (slots 476126489–476172651) was recorded because the previous run was beyond `max_lag_slots`.
+- Background collectors are still disabled. No code changes.
+- Free-tier `eth_getLogs` check (one 2,000-block, address-filtered Transfer query per provider, 2026-12-01): infura-eth and ankr-eth accepted; blockpi-eth refused above 1,024 blocks (BIP's 500-block chunks fit); alchemy-eth refused ("Free tier … up to a 10 block range"); dwellir-eth returned a non-JSON body (registry: `eth_getLogs` not on Free).
+- First Ethereum wallet ingestion that stored data: `POST /ingestion/wallet/ethereum/{addr}?limit=20` → `succeeded`, router picked ankr-eth, 27 RPC calls, 5 transactions and 5 transfers stored. The keyless-provider blocker no longer applies once a free Ankr or Infura key is set.
+
+## 2026-12-01 — NodeReal and dRPC Ethereum keys; BigQuery public Ethereum dataset integration (ADR-060, Proposed)
+
+- **NodeReal** (`nodereal-eth`, existing adapter) and **dRPC** keys added to the private `.env` and `~/bip-run/bip.env.production`. dRPC was a catalogue-only entry; it is now `drpc-eth`, an `evm-jsonrpc` Ethereum provider (hosts `lb.drpc.live`, `lb.drpc.org`; env `BIP_PROVIDER_DRPC_ETH_URL`; `archive = "no"`). Health checks through the API: both `ok`, network `0x1`, head 26535742. A 2,000-block address-filtered `eth_getLogs`: NodeReal accepted; dRPC refused ("ranges over 100 blocks are not supported on free plan"), so `max_log_block_range = 100` is recorded for it.
+- **BigQuery** (`bip/sources/bigquery.py`): service-account sign-in (RS256 JWT, new dependency `cryptography` 49.0.0); fixed templates `eth_token_transfers` and `eth_transactions` over `bigquery-public-data.crypto_ethereum`, with inputs as named query parameters; a free dry run first; refusal above the per-query cap (10 GiB) or the monthly budget (512 GiB); `maximumBytesBilled` on every real job; job polling (at most 3 polls); a `complete: false` flag when results are truncated; INT64 timestamps converted to ISO, numeric values kept as strings, missing values kept as `None`.
+- Monthly byte ledger: table `bigquery_usage`, schema v26. Routes: `GET /sources/bigquery/usage`; `POST /sources/bigquery/{template}/{address}/estimate` (dry run only); `POST /sources/bigquery/{template}/{address}`; plus the generic `POST /sources/bigquery/test`. Results go to `source_records` as provider-reported observations.
+- Setup page: `BIP_PROVIDER_GCP_SERVICE_ACCOUNT` (replaces the unused `BIP_PROVIDER_GCP_PROJECT`) accepts a pasted service-account JSON and validates it without echoing it; `_FILE` also works. Two budget settings are editable. The Sources page has a BigQuery panel (estimate, run, monthly usage).
+- Tests: `tests/sources/test_bigquery.py` (22 tests: key parsing, JWT verified with the public key, input validation, parameter binding, dry-run gate, per-query and monthly refusals across a restart, polling, truncation, timeout counting, token reuse and redaction, `_FILE` key, API) and a Setup key test. Frontend: a BigQuery panel test. `ruff check` clean; `uv run pyright` 0 errors; frontend `tsc`, `eslint`, `vitest` 313/313 passed, `vite build` ok.
+- Not done: no live BigQuery call (the owner has not created a Google Cloud service account yet); the Solana dataset; bulk backfill into Bronze/Silver.
+
+## 2026-12-01 — Wallet clusters and money movement, v1 (ADR-061, Proposed)
+
+- Three parallel research agents covered clustering heuristics (Victor 2020, Tutela, Solana practice), BIP's movement data, and graph UI plus evaluation. The synthesis is in `docs/superpowers/specs/2026-12-01-clusters-and-movements-design.md`.
+- Built:
+  - `bip/intel/clusters.py`, `bip/intel/movements.py` and `bip/intel/cluster_service.py`;
+  - routes `GET /clusters/{chain}`, `GET /clusters/{chain}/{id}` and `POST /clusters/{chain}/expand`;
+  - the frontend page `Clusters` (SVG bubble map, evidence panel, expand form).
+  - No new dependency, no migration, no paid service.
+- Tests:
+  - `tests/intel/test_clusters.py`, 10 tests on a reference ledger: exact membership; hub exclusion; deposit addresses never members; strong-only level; weak links never merged; deterministic ids; size-cap refusal; a funder of too many wallets links nobody; a single payment is not a sweep; movement classes; flow sums with missing amounts kept separate.
+  - `tests/intel/test_cluster_api.py`, 5 tests over a temporary database: overview, truncation, expand picks non-hub counterparties, one expansion at a time, API detail/404/422 and roles.
+  - Frontend `clusters.test.tsx`, 3 tests: deterministic layout, map and evidence, expand.
+  - Checks: `ruff` clean; `uv run pyright` 0 errors; frontend `tsc`, `eslint` clean; `vitest` 316/316; `vite build` ok.
+- Live, on the VPS:
+  - The first run gave 6 clusters, 5 of them sweep artefacts of single payments in sparse data. Adding `min_sweep_transfers = 2` (test-first) left 1 shared-funder cluster of 4 wallets.
+  - Movements: 4 cex_deposit, 7 internal_move, 100 transfer, 4 unknown, from 115 transfers.
+  - `POST /clusters/ethereum/expand` around the cluster's funder ingested 4 wallets with 107 RPC calls on free providers. All runs succeeded and 21 transfers were added.

@@ -707,3 +707,234 @@ The Stage 3 verification audit found three correctness problems.
 - Databases from either line upgrade to 22 with all tables present.
 - Version rows 6 and 7 in a repaired local-line database keep their local descriptions.
 - The analyst grant widens what analysts can do. Approval of this ADR, including that grant, is pending with the owner.
+
+## ADR-052 Widen the free RPC pool and keep Dune and Bitquery catalogue-only (Proposed; provider expansion, 2026-11-21)
+**Context.**
+- The router needs more independent free Ethereum and Solana sources than the existing PublicNode, Ankr, Alchemy, Infura, QuickNode and Helius entries.
+- An owner review proposed Dune for SQL validation and Bitquery behind an adapter during its trial.
+- Registry facts (checked 2026-11-21): Dune's free plan has no API access (API needs a 7-day trial or a plan from $65/month); Bitquery offers only a 7-day trial (1,000 API points, real-time only; paid plans from $29/month billed annually).
+- Unverified, not recorded in the registry: the owner's 2026-11-21 provider review reports that Dune's lower plans are for internal use and Bitquery's $49 Personal plan is non-commercial. To be confirmed before any paid plan is approved.
+
+**Decision.**
+- **Wider pool.** Register Validation Cloud (Ethereum and Solana), Ankr Solana, Dwellir (Ethereum), BlockPI and NodeReal as adapter-backed RPC entries; InfStones, Chainbase and Routescan as catalogue entries. Each is unconfigured until the owner creates a key (`docs/PROVIDER_ONBOARDING.md`). Facts are `search_derived` leads until a key probe confirms them.
+- **No Dune or Bitquery adapter** until the owner approves a paid plan or trial. Why: a 7-day trial cannot sustain ingestion, a free plan without an API cannot serve it, and both break the $0 target (CLAUDE.md section 2.1). They stay in the registry as catalogue entries marked "do not configure" so the decision stays visible.
+- **Hybrid architecture unchanged.** BIP's own ingestion stays the source of truth; indexed providers (Chainbase, Routescan, Etherscan, Blockscout and others) are enrichment and backup, which already matches `docs/DATA_ARCHITECTURE.md`.
+
+**Consequences.**
+- No new code path: all additions are registry data plus tests that check the entries.
+- Independence between the new providers is not established: operators differ, but upstream sharing cannot be ruled out. Cross-provider agreement is counted only per the registry's `infrastructure` rule.
+- Ankr Solana may need a paid plan (the docs conflict); if the probe fails it stays unconfigured.
+- Approval of this ADR is pending with the owner.
+
+## ADR-053 Refuse unknown BIP_ environment variables and verify EIP-55 checksums on input (Proposed; hardening, 2026-11-22)
+**Context.**
+- `CURRENT_STATE.md` listed two known limitations. First, an unknown `BIP_*` variable was silently ignored: pydantic-settings drops unknown top-level prefixed variables even with `extra="forbid"`, so a typo such as `BIP_AUTH_MODE` (one underscore) fell back to the default. Second, EIP-55 checksums were not verified, because the stdlib has no Keccak-256.
+- No dependency may be added without approval, and the environment has no Keccak library.
+
+**Decision.**
+- **Keccak.** A pure-stdlib Keccak-256 lives in `bip/core/keccak.py`. Its permutation and absorption are tested against `hashlib.sha3_256`, which is the same sponge with padding byte `0x06` instead of `0x01`, across block boundaries.
+- **Checksums.** `evm_address` rejects mixed-case input whose EIP-55 checksum is wrong. Single-case input carries no checksum and is accepted. Stored and emitted addresses stay lower-case.
+- **Unknown variables.** `load_settings` refuses unknown top-level `BIP_*` names and lists the names only, never the values. A name is known when:
+  - its segment before `__` is a `Settings` field;
+  - it starts with `BIP_PROVIDER_`, `BIP_LIVE_` or `BIP_E2E_`;
+  - it is `BIP_NEW_PASSWORD` or `BIP_API_URL`;
+  - it equals the configured `ai.api_key_env`.
+
+  `<NAME>_FILE` is known when `<NAME>` is. Unknown nested keys (`BIP_AUTH__MODEX`) were already refused by `extra="forbid"` on the nested models.
+
+**Consequences.**
+- An operator with a misspelled variable gets a startup error naming it, instead of a silent default.
+- A new tool variable must be added to the allowlist.
+- A pasted address with a corrupted checksum is refused instead of being stored.
+- Approval of this ADR is pending with the owner.
+
+## ADR-054 Telegram alert delivery through an outbox (Proposed; Stage 12 alert channel, 2026-11-22)
+**Context.**
+- Roadmap Stage 12 leaves the alert channel to the owner. On 2026-11-22 the owner chose a Telegram bot.
+- Alert evaluation runs inside the discovery transaction. A network call there would let a slow or unreachable channel stall a pass, or roll back the alert.
+
+**Decision.**
+- **Outbox.** When an external channel is enabled, `_evaluate_alerts` writes a `pending` row in `alert_deliveries` (migration v23) in the same transaction as the alert, with no network I/O. The `AlertDispatcher`, run by the `alert_delivery` scheduler job, claims due rows, sends each one outside any transaction, and records the outcome in a short transaction of its own.
+- **Delivery semantics.** At-least-once: a crash between a send and its update can resend once. A `delivered` or `failed` row is never resent.
+- **Retries.** Exponential backoff from `retry_base_s`, or Telegram's `retry_after`, both capped at 1 h. A row fails after `max_attempts`, or immediately on a permanent error.
+- **Response validation (§2.7).** Only a 2xx with `"ok": true` counts as delivered. 429, 5xx, transport errors and non-JSON bodies are retried. Other 4xx responses, and `ok: false`, are permanent.
+- **Transport.** The existing hardened `HttpsTransport` (pinned IPs, no redirects, size and time limits). No new dependency.
+- **Off by default.** `BIP_ALERTS__TELEGRAM_ENABLED=false`. The job is registered only when Telegram is enabled and workers are on. The app refuses to start when Telegram is enabled without a token.
+- **Token handling.** The token comes only from `read_secret("BIP_TELEGRAM_BOT_TOKEN")` (or `_FILE`), added to the ADR-053 allowlist. It is checked against a strict pattern before it can be placed in the URL path and registered for redaction. Errors are redacted and cut to 200 characters before they are stored or returned. The token is never logged, stored or returned by the API.
+- **Message content.** Plain text (no `parse_mode`), cut to 4096 UTF-16 units, headed `BIP alert — statistical signal (not a verified observation)` (§2.12). It carries only the alert's severity, title and signal id.
+- **Provider facts.** The 4096-character limit and about 1 message per second per chat are recorded in `docs/PROVIDER_REGISTRY.md` with `source_url` and `verified_at` 2026-11-22.
+
+**Consequences.**
+- Discovery is unaffected by Telegram's availability. Alerts reach Telegram up to one job interval (1 min) late.
+- One duplicate message is possible after a crash.
+- The alert's title is sent to Telegram's servers, a third party.
+- Approval of this ADR is pending with the owner.
+
+
+## ADR-055 Lake commit protocol: content-addressed files, manifest line as commit point (Proposed; roadmap Stage 5, 2026-11-22)
+**Context.**
+- Roadmap Stage 5 asks for an atomic, content-addressed Parquet writer with manifests and compaction, accepted by a crash-safety test (kill between write and checkpoint) and manifest integrity. §2.5 requires resumable, idempotent ingestion that never loses committed progress.
+- On 2026-11-22 the owner approved pyarrow and duckdb. Installing them was refused by the authoring session's permission classifier, so the protocol is built on the standard library first, behind a codec seam.
+
+**Decision.**
+- **Layout.** `<layer>/chain=<chain>/dataset=<dataset>/<key>=<value>/part-<sha256[:32]>.<suffix>` under the existing `StorageRoot` (`docs/DATA_ARCHITECTURE.md` §4.1). Partition names and values come from a restricted character set.
+- **Schemas.** Each table has an explicit, versioned `TableSchema` with a fingerprint. Rows are validated strictly before encoding: unknown columns, missing required values and type mismatches are refused, a missing nullable value is `NULL` (§2.8), and nothing is coerced. Rows are sorted by the sort key, so equal batches give byte-identical files.
+- **Commit protocol.** Validate, then the disk guard (a conservative JSON-size estimate), then encode to `tmp/lake/` and fsync, then hash, then place under an advisory `flock` (`manifests/.lake.lock`) without ever overwriting, fsync the directory, then append the manifest line (`manifests/<layer>/<chain>.<dataset>.jsonl`, fsynced). **The manifest line is the commit point**; a data file without a valid line is uncommitted and never read.
+- **Manifest lines** carry the path, partition, sha256, size, row count, schema version and fingerprint, codec, sort-key min/max, lineage (job, input hashes), `supersedes`, and an `entry_sha256` over the rest. A torn or tampered line is reported as corrupt and ignored; an append after a torn line starts on a new line.
+- **Idempotency.** Rewriting a committed batch adds nothing. An uncommitted leftover is adopted only if its hash matches; otherwise the write is refused.
+- **Compaction** merges a partition's live files into one file committed with `supersedes` (one line, so readers switch atomically). Inputs are checked (hash, fingerprint, codec, row count) and **kept**: deleting superseded files is a separate, owner-approved retention action. Bronze rows are not de-duplicated.
+- **Codec seam.** `Codec` (`encode`/`decode`, deterministic). Production will use a pyarrow Parquet codec with zstd level 3 (Part B). Tests use a JSON-lines test codec that lives only under `tests/`.
+- **Inspection.** `python -m bip.tools.lake verify|stats` is read-only. It reports missing or altered files, corrupt lines and dangling supersedes as errors, and crash leftovers (uncommitted files, temp files) as warnings.
+
+**Consequences.**
+- A crash at any point loses at most the batch in flight, and re-running it recovers. Crash leftovers stay on disk until an operator removes them.
+- A single writer host is assumed (advisory `flock`). A shared or network filesystem would need another lock.
+- Superseded files keep using disk until a retention decision is made.
+- Not yet wired into ingestion (roadmap Stage 6).
+- **Part B (2026-11-23, after the owner-approved install of pyarrow 26.0.1 and duckdb 2.0.1 as the default `lake` group).**
+  - `ParquetCodec` writes zstd level 3, with dictionary encoding and statistics. Its output is byte-identical for equal rows, and it stores the schema fingerprint in the file metadata; decoding refuses a mismatch.
+  - `LakeReader` reads only committed, non-superseded files, after a size check (or a re-hash with `deep=True`), and hands them to DuckDB as registered pyarrow datasets.
+  - The DuckDB connection has `enable_external_access = false` and a locked configuration, so SQL cannot read, write or attach files. Memory (512 MB) and threads (2) are capped.
+  - `python -m bip.tools.lake measure` encodes the newest stored rows to report bytes per row, labelled with the database's `data_origin`.
+- **Export (2026-11-23).** `LakeExporter` copies stored transactions and transfers past an id cursor (`lake:export:<dataset>:last_id`) into `silver/chain=<c>/dataset=<d>/date=<day|undated>`, in bounded batches. The cursor moves only after the batch's files commit, so a replay adopts identical files. It runs from the `lake_export` job (off by default; Setup switch) or `POST /system/lake/export` (admin), and `GET /system/lake` shows the tables.
+  - Rows are exported as stored; later in-place changes (finality, orphan marks) are not re-exported, so readers filter on the exported `finality`.
+  - Replaying with a different batch size can overlap, and Silver consumers de-duplicate on natural keys.
+- Approval of this ADR is pending with the owner.
+
+## ADR-056 Setup from the web app: a write-only server-side store for keys and allowlisted settings (Proposed; owner goal 2026-11-23)
+**Context.**
+- On 2026-11-23 the owner asked for the platform to be completed so that they can set it up from the frontend, supplying their own keys and accounts.
+- Until now every credential and operator switch was a `BIP_*` environment variable. CLAUDE.md §4 requires secrets to come from the environment or secret files, never committed and never logged.
+
+**Decision.**
+- **Store.** `bip/config/store.py` writes two files under `<data_root>/config/` (directory 0700, files 0600, atomic replace, symlinks refused, corrupt file is an error): `secrets.json` and `settings.json`. They are secret files in the §4 sense: server-side, gitignored (under `var/`), not in SQLite backups.
+- **Allowlists.** Secrets: every registry `endpoint_env`, `BIP_TELEGRAM_BOT_TOKEN` and the configured AI key variable. Settings: the keys in `bip/config/setup_catalog.py` (alerts, AI, worker switches, continuous training, data origin, collector allowlists). Binding, authentication, storage paths and limits stay environment-only, so a browser cannot expose or lock out the API.
+- **Precedence.** The process environment wins over the store for every secret and setting. `LayeredEnviron` never supplies a store value for a name the environment sets directly or as `<NAME>_FILE`.
+- **When changes apply.** Provider credentials apply immediately, because the router resolves endpoints per call through `LayeredEnviron`. Settings and the other secrets apply after a restart.
+- **Restart.** `python -m bip.api` runs the server in a loop, and `POST /setup/restart` asks it to exit and start again with re-read settings (409 `restart_unavailable` otherwise).
+- **Validation.**
+  - Provider URLs must pass the registry host allow-list.
+  - The Telegram token must match its pattern.
+  - A setting is saved only if the configuration the next start would load stays valid.
+  - Telegram cannot be switched on without a chat id and token, and its token cannot be removed while it is switched on from the page.
+  - Invalid stored settings found at start are skipped and reported, never fatal. Telegram switched on from the page without a token is skipped with a warning.
+- **API.** `/setup*` is admin-only for every method, including reads. Secret values are never returned. Every change is audited by name; denied changes record a value-free reason.
+
+**Consequences.**
+- The owner can configure providers, alerts, AI and jobs from the browser. Keys sit in a 0600 file on the server, readable by the service user (the same exposure as an env file).
+- Restoring a database backup does not restore keys; `<data_root>/config/` must be backed up separately.
+- Approval of this ADR is pending with the owner.
+
+## ADR-057 First administrator from the sign-in page, guarded by a one-time server code (Proposed; owner goal 2026-11-23)
+**Context.** With `BIP_AUTH__MODE=required`, the first administrator could only be created with `python -m bip.tools.users` on the server. The owner wants to set BIP up from the web app. An open "create the first admin" form would let whoever reaches the page first take the instance.
+
+**Decision.**
+- **Code file.** At start, when sign-in is required and no user exists, the API writes a random code (`secrets.token_urlsafe(24)`) to `<data_root>/config/first-admin-code`. The file is 0600 in a 0700 directory, and the API logs the file's path, never the code.
+- **Route.** `POST /auth/bootstrap` (public, rate-limited like login) creates an administrator and signs them in, but only if all of these hold:
+  - sign-in is required;
+  - no user exists, checked under a lock and again at request time;
+  - the code matches (constant-time comparison).
+- **One use.** The code file is deleted on success, and the route answers 409 `already_set_up` from then on, including when a user was created on the server while the API ran.
+- **Wrong guesses.** After five wrong codes, a new code replaces the old one. A weak password returns 422 and keeps the code.
+- **Audit.** Every attempt is audited (`user.bootstrap`), and the code never appears in the log or in a response.
+- **UI.** The sign-in page shows a "Create administrator" form when the server reports `setup_required`. The CLI path is unchanged.
+
+**Consequences.** Claiming the first account requires read access to the server's data directory, the same trust as running the CLI. Approval of this ADR is pending with the owner.
+
+## ADR-058 Owner-configured web feeds through the hardened transport (Proposed; roadmap Stage 14, part, 2026-11-23)
+**Context.**
+- Roadmap Stage 14 (web intelligence) asks for a polite web fetcher (robots.txt, per-domain limits, change detection) and governance and announcement feeds.
+- `bip/acquisition/` already had a robots-aware fetcher and an RSS parser, but nothing used them. Its default transport (`urllib`) follows redirects and has no private-address guard, which would be a server-side request forgery risk once URLs come from a browser.
+- Its Nitter adapter reads X/Twitter through a third-party scraper.
+
+**Decision.**
+- **Feeds.** The owner lists https RSS or Atom feed URLs (`BIP_WEB__FEEDS`, or the Setup page). Each URL is validated (https, no private or reserved literal host); at most 50.
+- **Fetching.** The `web_feeds` job (off by default; marked as contacting external sites) and an admin `POST /web/feeds/refresh` fetch each feed once through `Fetcher`:
+  - robots.txt honoured (failing closed), a per-domain rate (≤ 1 request per second, default 0.5);
+  - conditional GET, with ETag and Last-Modified kept in `web_feed_state` (migration v24);
+  - `HttpsTransport.get`: https only, pinned public addresses, no redirects (304 allowed), size and time caps.
+- **User-Agent.** It carries the owner's optional contact (owner decision #7 is now a Setup setting).
+- **Storage.** Items go to `web_feed_items`, keyed by a hash of guid, else link, else title, so each is stored once, with the fetch `request_id` and the document's SHA-256. Failures (`robots_blocked`, `invalid_feed`, `error`) are recorded per feed and never stored as data.
+- **Evidence class.** An item is a `verified_observation` that a feed published it. Its content is not verified.
+- **Not wired.** The Nitter adapter, because of terms-of-service concerns (CLAUDE.md §2.4); also the exchange and BigQuery adapters.
+
+**Consequences.** BIP contacts only sites the owner listed, only when the job is on or an admin asks. GitHub release feeds (`releases.atom`) give a first GitHub collector without a token. Approval of this ADR is pending with the owner.
+
+## ADR-059 Keyed REST integrations behind one guarded client; paid providers built, owner subscribes (Proposed; owner instruction 2026-11-23)
+**Context.** The owner instructed: anything that needs a subscription, build the backend and frontend; the owner sets it up. This overrides ADR-052, which deferred the Dune and Bitquery adapters until a plan was approved. BIP still never signs up for or buys anything (CLAUDE.md §2.1).
+
+**Decision.**
+- **Client.** `bip/sources/client.py` (`SourceClient`) checks, before any request, that the provider has a registry `integration`, that the host is on its `allowed_hosts`, and that the per-integration daily cap (`BIP_SOURCES__DAILY_REQUEST_CAP`) is not reached. It then calls through the hardened transport (`HttpsTransport.request`) and counts every call in provider usage and health.
+- **Keys.** Keys come live from `LayeredEnviron`, are registered for redaction, and never appear in errors or stored rows.
+- **Registry.** `protocol` stays `none`, so the router never routes chain reads to REST APIs. New fields: `integration`, `attribution` (shown where data is displayed) and `requires_subscription`.
+- **First integrations**, with facts from official docs checked 2026-11-23:
+  - CoinGecko: keyless, demo or pro prices into `token_prices`. A missing or non-finite price is no row.
+  - Etherscan V2: contract metadata and normal or internal transaction lists, with the attribution "Powered by Etherscan.io APIs".
+  - Dune: latest results of saved queries. Paid; marked "Needs a paid plan".
+- **Storage.** Results go to `source_records` and `token_prices` (migration v25), labelled provider-reported.
+- **Access.** Every call that contacts a provider is an admin POST; viewers read stored results.
+- **UI and jobs.** A Data sources page, Setup entries (keys, plan, tokens, query ids, cap, job switches) and the `price_refresh` and `dune_refresh` jobs (off by default).
+
+**Consequences.** More integrations (Bitquery, Moralis, Birdeye, Solscan, DefiLlama, GitHub, The Graph, Blockscout, Chainbase, Routescan, BigQuery, and Chainstack, dRPC, GetBlock and InfStones as RPC providers) follow the same pattern and are not built yet. Approval of this ADR is pending with the owner.
+
+## ADR-060 BigQuery public Ethereum dataset through fixed, budget-gated templates; `cryptography` for service-account sign-in (Proposed; owner instruction 2026-12-01, roadmap Stage 10, part)
+
+**Context.** The owner asked to add Google's public Ethereum dataset on the BigQuery free tier (1 TiB of query scanning per month) as a free bulk-history source. `bip/acquisition/bigquery.py` had an in-memory budget gate but no client. BigQuery's REST API needs an OAuth access token, and a service-account token needs an RS256-signed JWT, which the standard library cannot produce.
+
+**Decision.**
+- New integration `bigquery` in `bip/sources/bigquery.py` behind the guarded `SourceClient` (host allow-list: `oauth2.googleapis.com`, `bigquery.googleapis.com`; daily request cap; hardened transport).
+- Only fixed templates run: `eth_token_transfers` and `eth_transactions` over `bigquery-public-data.crypto_ethereum`, for one address and a date range of at most `bigquery_max_days` (31). Inputs are named query parameters; no caller-supplied SQL.
+- Cost guards: free dry run first. Refuse above `bigquery_per_query_max_bytes` (10 GiB) or above what is left of `bigquery_monthly_max_bytes` (512 GiB, half the free tier). Send `maximumBytesBilled` so BigQuery fails a job instead of over-scanning. Count bytes per UTC month in a new table `bigquery_usage` (migration v26), so restarts do not reset the count. A failed or timed-out job counts its estimate.
+- The credential is a service-account JSON key in `BIP_PROVIDER_GCP_SERVICE_ACCOUNT` (Setup page, validated without echoing) or `..._FILE`. It replaces the unused `BIP_PROVIDER_GCP_PROJECT`; the project id comes from the key.
+- New runtime dependency `cryptography` (PyCA) to sign the JWT. The alternative, `google-cloud-bigquery` plus `google-auth`, is heavier and pulls gRPC and more transitive packages.
+- Results are stored in `source_records` as provider-reported observations, with job id, bytes, the response hash and a `complete` flag for truncated results.
+
+**Consequences.** Free, bounded wallet history from BigQuery once the owner creates a Google Cloud project (sandbox, no billing account) and a service account with the BigQuery Job User role. In the sandbox the worst case is exhausting the monthly free quota, not a bill. BIP's byte count is its own; Google's console is authoritative. Not done: the Solana dataset, bulk backfill into Bronze/Silver, and scheduled queries. The older unwired `bip/acquisition/bigquery.py` remains.
+
+## ADR-061 Rule-based wallet clusters and movement classes, computed on demand from stored transfers (Proposed; owner goal 2026-12-01, roadmap Phase 2 "entity clustering")
+
+**Context.** The owner wants to see wallet clusters (one controller, many wallets) and how money moves, at no cost and without training. Three research passes (clustering literature, movement data in BIP, graph UI and evaluation) are summarised in `docs/superpowers/specs/2026-12-01-clusters-and-movements-design.md`.
+
+**Decision.**
+- `bip/intel/clusters.py` (`clusters-1.0.0`): links from stored transfers.
+  - `deposit_reuse` (strong): a behavioural deposit address, after Victor 2020, with no exchange list needed.
+  - `shared_funder` (medium): first native funding, both computed from transfers and taken from stored `funded_by`.
+  - `common_sweep` (medium): at least 80% of an asset's outflow, in at least 2 transfers, to one collector.
+  - `mutual_transfers` (weak): shown, never merged.
+- Guards before linking:
+  - Exclude contracts (stored creations, account-type labels, token addresses, base assets), approved service labels and the zero address.
+  - Exclude any address with more than 50 distinct counterparties.
+  - Refuse merges past 50 members and report them.
+- Merging is union-find on strong links, or on strong plus medium links (`probable`, the default). Cluster ids are a hash of the members plus the version.
+- `bip/intel/movements.py` (`movements-1.0.0`):
+  - Classes: mint/burn, cex_deposit, internal_move, swap_buy/swap_sell (both legs in one transaction), transfer, unknown.
+  - Flows between clusters keep missing amounts out of the sums.
+  - bridge and cex_withdrawal are not produced: they need a curated list.
+- Everything is computed on demand, bounded at 20,000 newest canonical rows. There is no new table and no migration.
+- API:
+  - `GET /clusters/{chain}` (viewer)
+  - `GET /clusters/{chain}/{id}` (viewer)
+  - `POST /clusters/{chain}/expand` (admin): ingests a seed and at most 10 non-hub counterparties through the existing wallet ingestion and free providers.
+- New frontend page **Clusters**: a deterministic SVG bubble map, flow lines, an evidence panel and the expand form. No new dependency.
+
+**Consequences.** Clusters are labelled statistical signal (a strong link is present) or hypothesis, never identity. Results depend on how much data BIP has stored, and the expand action is the free way to grow it.
+
+On live data (115 transfers on 2026-12-01) the first version of the sweep rule produced 5 groups that were artefacts of single payments. The minimum of 2 transfers removed them, and 1 shared-funder cluster remains. Not done:
+- persisted clusters and alerts on cluster changes;
+- USD values;
+- a curated exchange/bridge/mixer list;
+- Solana co-signer and authority rules (needs signer parsing);
+- ERC-20 approval self-authorization (needs Approval logs);
+- labels such as whale, dev, insider, exploiter and copy trader built on top of clusters.
+
+## ADR-062 UI clarity: self-hosted Atkinson fonts, Recharts chart kit, regrouped navigation (Proposed; owner answers 2026-12-01)
+
+**Context.** The owner asked for a clearer interface. Answers on 2026-12-01: scope is the shell, Overview and a shared component kit first, then Chains, Providers, Coverage and Wallets; regroup the navigation; self-host the Atkinson fonts; use a chart library.
+
+**Decision.**
+- Fonts: `@fontsource/atkinson-hyperlegible-next` (400, 600) and `@fontsource/atkinson-hyperlegible-mono` (400), bundled by Vite. No runtime network. Supersedes the IBM Plex option in `docs/FRONTEND_ARCHITECTURE.md` §12 item 1.
+- Chart library: Recharts (SVG, styleable from CSS, testable in jsdom), used behind the shared kit, not directly in pages.
+- Navigation is regrouped; the grouping is specified in the UI clarity plan.
+- Palette lifted a step (`docs/FRONTEND_ARCHITECTURE.md` §6.2) with a new `--attention` token. A contrast test guards every text token (4.5:1) and the control border (3:1).
+
+**Consequences.** Three new frontend dependencies (two font packages, one chart library), all MIT or OFL, no backend change, no cost. The production CSP is unchanged (`style-src 'self'`; fonts are same-origin files). Reversible: dropping the font imports falls back to the system stacks.

@@ -21,15 +21,18 @@ Companion document: `docs/FRONTEND_API_MAP.md` (page → component → endpoint 
 
 ## 2. Information architecture
 
-### 2.1 Grouped navigation (approved)
+### 2.1 Grouped navigation (approved; regrouped 2026-12-01, ADR-062 Proposed)
+
+Six labelled groups of at most five links each. Every route is kept; only grouping changed.
 
 | Group | Items | Purpose |
 |---|---|---|
-| Monitor | Overview, Chains, Providers | State of this BIP instance and its data sources |
-| Explore | Wallets, Flows, Graph | Look at stored on-chain evidence |
-| Intelligence | Research, Opportunities | Classification, investigations, research leads |
-| Cases | Investigations, Watchlists | Analyst-curated work |
-| — | Settings | Read-only configuration |
+| Monitor | Overview, Alerts, Chains, Providers, Coverage | State of this BIP instance and what needs attention |
+| Explore | Wallets, Flows, Graph, Clusters, Explorer | Look at stored on-chain evidence |
+| Intelligence | Signals, Research, Opportunities, Attribution, Strategies | Classification, research leads and tracked strategies |
+| Cases | Investigations, Case Workbench, Watchlists | Analyst-curated work |
+| Data | Data sources, Web feeds, Models, Curation | Where data comes from and how models are reviewed |
+| Admin | System, Setup, Settings | Configuration and instance setup |
 
 - **Desktop (≥ 900 px):** a fixed left sidebar, 232 px wide, with group headings. A group heading is a plain text label in sentence case; it is not a link and not collapsible. The current item carries `aria-current="page"`, an accent bar and stronger text.
 - **Tablet and mobile (< 900 px):** a top bar with the brand, the global search and a "Menu" button. The menu opens a full-height drawer with the same groups. The drawer traps focus while open, closes on Escape, on route change and when the backdrop is tapped, and returns focus to the "Menu" button.
@@ -212,22 +215,30 @@ This replaces two generic habits the current UI has:
 
 ### 6.2 Colour tokens
 
-The existing palette is kept and the accent is unchanged (`--accent #4fb8a8`). Measured WCAG contrast:
+Lifted on 2026-12-01 (ADR-062): surfaces are a step lighter so panels separate from the page. The accent is unchanged (`--accent #4fb8a8`). `frontend/src/styles/contrast.test.ts` fails the build if any text token drops below 4.5:1, or the control border below 3:1, on `--surface` or `--surface-2`. Measured WCAG contrast:
 
-| Token | Value | On `--surface` | Verdict | Change |
+| Token | Value | On `--surface` (`#151c20`) | On `--surface-2` (`#1c252a`) | Change |
 |---|---|---|---|---|
-| `--text` | `#d9e3e6` | 13.8:1 | pass | — |
-| `--muted` | `#84969c` | 5.9:1 | pass AA | — |
-| `--faint` | `#5a6b71` | 3.3:1 (3.0 on `--surface-2`) | **fails AA** for text (table headers, stat hints) | Raise to ≥ 4.5:1 on `--surface-2` (≈ `#7a8c92`), or use `--muted` |
-| `--line-2` (control borders) | `#2a383f` | 1.5:1 | **fails** the 3:1 non-text minimum for inputs | New `--control-border` ≥ 3:1 (≈ `#566a72`); keep `--line-2` for dividers |
-| State colours `ok/warn/bad/info/idle` | — | 5.5–8.6:1; pills 5.4–7.2:1 | pass | — |
+| `--bg` | `#0f1518` | n/a | n/a | lifted from `#0b0f12` |
+| `--text` | `#dfe7e9` | 13.74:1 | 12.43:1 | lifted |
+| `--muted` | `#84969c` | 5.60:1 | 5.06:1 | — |
+| `--faint` | `#7e9096` | 5.18:1 | 4.69:1 | raised from `#7a8c92`, which fell to 4.45:1 on the lighter `--surface-2` |
+| `--accent` | `#4fb8a8` | 7.18:1 | 6.50:1 | — |
+| `--ok` | `#57c08a` | 7.64:1 | 6.91:1 | — |
+| `--warn` | `#d9ad4f` | 8.24:1 | 7.45:1 | — |
+| `--bad` | `#e2736b` | 5.66:1 | 5.12:1 | — |
+| `--info` | `#79a7e0` | 6.91:1 | 6.25:1 | — |
+| `--idle` | `#93a3a8` | 6.60:1 | 5.97:1 | — |
+| `--attention` | `#e0b354` | 8.82:1 | 7.97:1 | new: what needs the owner's attention |
+| `--control-border` (non-text, 3:1) | `#5c7078` | 3.32:1 | 3.00:1 | raised from `#566a72`, which fell to 2.75:1 on `--surface-2` |
 
+- `--line-2` stays for dividers; form controls use `--control-border`.
 - Colour is never the only signal. Every state pill keeps its text, and evidence grades also differ by shape (§6.4).
 
 ### 6.3 Type, space, shape
 
-- **Typefaces:** keep the system UI stack for text and the system mono stack for identifiers.
-  - Owner decision (optional): self-host IBM Plex Sans and Plex Mono via `@fontsource` (OFL, about 180 KB of woff2, no network at runtime). The design works without it.
+- **Typefaces:** Atkinson Hyperlegible Next for text and Atkinson Hyperlegible Mono for identifiers, self-hosted through `@fontsource` (OFL, woff2, no network at runtime; weights 400 and 600 for text, 400 for mono). Atkinson is built to keep similar characters (0/O, 1/l/I) distinct, which matters for addresses and hashes. System stacks remain as fallbacks. Decided 2026-12-01 (ADR-062).
+- **Numbers:** tabular figures (`font-variant-numeric: tabular-nums`) on `.num`, `td.num` and `.figure-value`.
 - **Type scale** (base 14 px, ratio about 1.2): 12 / 13 / 14 / 16 / 20 / 26 px.
   - Page `h1` is 26/600.
   - Panel heading `h2` is 16/600 in sentence case. No uppercase, no letter-spacing.
@@ -354,6 +365,6 @@ Copy rules: sentence case, active voice, a button says what happens ("Retrieve a
 
 ## 12. Open decisions for the owner
 
-1. Self-hosted IBM Plex fonts via `@fontsource` (about 180 KB, OFL), or stay on system fonts (default).
+1. ~~Self-hosted fonts or system fonts.~~ Decided 2026-12-01: self-host Atkinson Hyperlegible Next and Mono (§6.3, ADR-062).
 2. Approve ADR-030 (wallet workspace, grouped navigation, research ↔ case link in migration v6) and ADR-031 (wallet status endpoint and `route_not_found`).
 3. Transaction-hash search is out of scope for now (it is recognised and declined). Confirm, or schedule it.

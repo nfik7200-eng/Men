@@ -4,6 +4,27 @@ How BIP runs, what bounds its resource use, how to back it up and how to see tha
 Everything below was checked against offline tests. **Nothing was measured on the production
 VPS** (it was not accessed), so sizes and timings for that machine are unknown until measured there.
 
+## Setup from the web app (ADR-056)
+
+**First administrator (sign-in required).** With `BIP_AUTH__MODE=required` and no users, the API writes a one-time setup code to `<data_root>/config/first-admin-code` (0600; its path is in the server log). Open the web app, enter that code on the sign-in page with a username and password, and you are signed in as the administrator (ADR-057). The code works once, and is replaced after five wrong tries. `python -m bip.tools.users create <name> --role admin` still works. With sign-in off (the default, loopback only), there is no sign-in step.
+
+Open **Setup** in the web app (admin only). Everything that needs your own account lives there:
+- **Data providers.** Paste the endpoint URL or key from each provider's dashboard ("Get a key" links to it). A provider key is used immediately, with no restart; "Check connection" runs one health check. A URL whose host is not on the provider's allow-list is refused.
+- **Alerts.** Telegram bot token and chat id, then switch Telegram on. "Send a test message" works after the restart.
+- **AI research.** Provider (`none`, local `ollama`, or `openai_compatible`), its URL and model, and the API key.
+- **Background jobs.** The scheduler and each job. Jobs marked "Uses provider quota" contact providers on a schedule.
+- **Data.** The database origin marker and the ERC-20 and SPL allowlists.
+- **Parquet lake.** Switch on **Export to the Parquet lake** under Background jobs, or use **Export now** in the System page's Parquet lake panel. Stored transactions and transfers are copied into `<data_root>/silver/` (local only). `python -m bip.tools.lake verify|stats|measure` inspects it.
+- **Web feeds.** RSS or Atom feed URLs to follow, and a contact for the User-Agent. Switch on **Fetch web feeds** under Background jobs, or use **Fetch now** on the Web feeds page. robots.txt is honoured, at most one request per second per site (ADR-058).
+
+How it works:
+- **Storage.** Values are stored on the server in `<data_root>/config/` (directory 0700): `secrets.json` (0600) and `settings.json`. Keys are write-only: the page and the API show only whether a key is set, where it comes from and when it changed.
+- **Precedence.** A value set in the server environment always wins, and is shown as "set in the server environment".
+- **Backups.** The SQLite backups do not include these files. Back up `<data_root>/config/` yourself if you want to keep the keys.
+- **Restart.** Settings, the Telegram token and the AI key apply after a restart. The page lists pending changes. **Restart the API now** restarts the server in place when it runs as `python -m bip.api` (`make api` or the systemd unit). Otherwise restart it the way it was started.
+- **Bad saved settings.** If saved settings turn out invalid at start, they are skipped and the reason is shown on the Setup page. The API still starts.
+- **Audit.** Every change is in the audit log (`setup.secret.set`, `setup.setting.set`, `setup.restart`), by name only.
+
 ## Processes
 
 One Python process (`python -m bip.api`) with a thread pool for request handlers. There is no
@@ -83,6 +104,7 @@ reports `skipped:` and does not count as a failure.
 | `ethereum_backfill` | **off** | **yes** | read one bounded window of Ethereum history backward (ADR-043) |
 | `solana_backfill` | **off** | **yes** | read one bounded window of Solana history backward (ADR-043) |
 | `gap_recovery` | **off** | **yes** | re-read a few positions of unresolved coverage gaps on both chains |
+| `alert_delivery` | **off** (every 1 min when enabled) | **yes (Telegram)** | send queued alerts to Telegram (ADR-054) |
 
 `watchlist_refresh`, `chain_scan` and `solana_scan` are the jobs that spend provider quota. `solana_scan` needs `BIP_WORKERS__SOLANA_COLLECTOR_ENABLED=true` and reads at most `solana_collector.blocks_per_run` (10) finalized slots, one `getBlock` request each, within 150 requests and 90 s. Public Solana endpoints rate-limit and blocks are large: each invocation covers seconds of chain, so the collector reports its lag and records a gap whenever it has to jump ahead. It needs
 `BIP_WORKERS__WATCHLIST_REFRESH_ENABLED=true`, takes at most `watchlist_refresh_wallets_per_tick` (2)
@@ -93,6 +115,28 @@ lock). `chain_scan` needs `BIP_WORKERS__COLLECTOR_ENABLED=true` and reads at mos
 it implies.
 
 Run a job now: `POST /api/v1/system/jobs/<name>/run` (admin). Status: `GET /api/v1/system/jobs`.
+
+### Telegram alerts (ADR-054)
+
+Alerts are always stored in-app. With Telegram enabled, each new alert also gets an outbox row, and the `alert_delivery` job sends it. A discovery pass never waits on Telegram. Delivery is at-least-once: a crash between a send and its status update can repeat one message. Each message starts with `BIP alert — statistical signal (not a verified observation)`.
+
+Setup (owner; the Setup page in the web app does steps 3–4 without editing files):
+1. In Telegram, talk to `@BotFather`, send `/newbot` and keep the token it gives. Treat it like a password.
+2. Send any message to the new bot (or add it to a group and post there). Then open `https://api.telegram.org/bot<token>/getUpdates` in a browser and read `result[0].message.chat.id`. Group ids are negative.
+3. Set, in the environment or `.env` (or point `BIP_TELEGRAM_BOT_TOKEN_FILE` at a file holding the token):
+   ```
+   BIP_TELEGRAM_BOT_TOKEN=<token>
+   BIP_ALERTS__TELEGRAM_CHAT_ID=<chat id or @channelname>
+   BIP_ALERTS__TELEGRAM_ENABLED=true
+   BIP_WORKERS__ENABLED=true
+   ```
+4. Restart, then send one test message: `POST /api/v1/alerts/channels/telegram/test`. The answer is `{"status": "delivered", "error": null}`, or a status of `retry` / `permanent` with a redacted reason.
+
+Behaviour:
+- **Startup.** BIP refuses to start when Telegram is enabled but the token is missing, or when the token or chat id is malformed.
+- **Retries.** Retries back off from `retry_base_s` (30 s), doubling each time and capped at 1 h, or wait Telegram's `retry_after`. A row fails after `max_attempts` (5), or at once on a permanent error (401/403/400, or `ok: false`).
+- **Sending limits.** At most `per_run_limit` (20) messages per run, spaced `min_send_interval_s` (≥ 1 s) apart.
+- **Inspection.** Outbox rows are in the `alert_deliveries` table (status, attempts, last error). `GET /api/v1/system/jobs` shows the job.
 
 ### Historical backfill, recovery and pause (Stage 2)
 

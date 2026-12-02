@@ -1,5 +1,19 @@
 import { csrfToken, sessionEnded } from "../auth/session";
-import type { DiscoveryRunResult,
+import type { BigQueryEstimate, ClusterDetail, ClusterExpand, ClustersOverview, BigQueryResult, BigQueryUsage, DiscoveryRunResult,
+  ContractInfo,
+  ExplorerTxs,
+  Prices,
+  SourceRecord,
+  SourceStatus,
+  SourceTest,
+  LakeExport,
+  LakeStatus,
+  WebFeeds,
+  WebItems,
+  WebRefresh,
+  ContinuousStatus,
+  SetupOverview,
+  SetupValue,
   AuthMe,
   AuthStatus,
   LoginResult,
@@ -241,6 +255,8 @@ export const api = {
   authMe: () => request<AuthMe>("/auth/me"),
   login: (username: string, password: string) =>
     request<LoginResult>("/auth/login", { method: "POST", ...json({ username, password }) }),
+  bootstrap: (code: string, username: string, password: string) =>
+    request<LoginResult>("/auth/bootstrap", { method: "POST", ...json({ code, username, password }) }),
   logout: () => request<undefined>("/auth/logout", { method: "POST" }),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<undefined>("/auth/password", {
@@ -270,6 +286,43 @@ export const api = {
   walletBalanceChanges: (chain: string, address: string) =>
     request<ObservationPage>(`/wallets/${enc(chain)}/${enc(address)}/balance-changes?limit=50`),
   settings: () => request<PublicSettings>("/settings"),
+  // ---- setup (admin): secrets are write-only
+  continuousTraining: () => request<ContinuousStatus>("/ml/continuous"),
+  lakeStatus: () => request<LakeStatus>("/system/lake"),
+  lakeExport: () => request<LakeExport>("/system/lake/export", { method: "POST" }),
+  sources: () => request<{ items: SourceStatus[] }>("/sources"),
+  testSource: (path: string) => request<Partial<SourceTest & HealthCheck>>(path, { method: "POST" }),
+  prices: () => request<Prices>("/sources/prices"),
+  refreshPrices: () => request<{ stored: number; missing: number; currency: string }>("/sources/prices/refresh", { method: "POST" }),
+  etherscanContract: (address: string) => request<ContractInfo>(`/sources/etherscan/contract/${enc(address)}`, { method: "POST" }),
+  etherscanTransactions: (address: string, kind: "normal" | "internal") =>
+    request<ExplorerTxs>(`/sources/etherscan/transactions/${enc(address)}?kind=${kind}`, { method: "POST" }),
+  sourceRecords: (provider: string, kind: string) =>
+    request<{ items: SourceRecord[] }>(`/sources/records?provider=${enc(provider)}&kind=${enc(kind)}`),
+  clusters: (chain: string, level: "probable" | "strong") => request<ClustersOverview>(`/clusters/${enc(chain)}?level=${level}`),
+  clusterDetail: (chain: string, id: string, level: "probable" | "strong") =>
+    request<ClusterDetail>(`/clusters/${enc(chain)}/${enc(id)}?level=${level}`),
+  expandCluster: (chain: string, address: string, limit: number) =>
+    request<ClusterExpand>(`/clusters/${enc(chain)}/expand`, { method: "POST", ...json({ address, limit }) }),
+  bigqueryUsage: () => request<BigQueryUsage>("/sources/bigquery/usage"),
+  bigqueryEstimate: (template: string, address: string, start: string, end: string) =>
+    request<BigQueryEstimate>(`/sources/bigquery/${enc(template)}/${enc(address)}/estimate?start=${enc(start)}&end=${enc(end)}`, { method: "POST" }),
+  bigqueryQuery: (template: string, address: string, start: string, end: string) =>
+    request<BigQueryResult>(`/sources/bigquery/${enc(template)}/${enc(address)}?start=${enc(start)}&end=${enc(end)}`, { method: "POST" }),
+  refreshDune: () => request<{ queries: { query_id: number; ok: boolean; rows: number; error: string | null }[] }>("/sources/dune/refresh", { method: "POST" }),
+  webFeeds: () => request<WebFeeds>("/web/feeds"),
+  webItems: (feed?: string, limit = 50, offset = 0) =>
+    request<WebItems>(`/web/items?limit=${limit}&offset=${offset}${feed ? `&feed=${enc(feed)}` : ""}`),
+  refreshWebFeeds: () => request<WebRefresh>("/web/feeds/refresh", { method: "POST" }),
+  setup: () => request<SetupOverview>("/setup"),
+  setSetupSecret: (name: string, value: string) =>
+    request<{ name: string; set: boolean; applies: string }>(`/setup/secrets/${enc(name)}`, { method: "POST", ...json({ value }) }),
+  clearSetupSecret: (name: string) => request<{ name: string; set: boolean }>(`/setup/secrets/${enc(name)}`, { method: "DELETE" }),
+  setSetupSetting: (key: string, value: SetupValue) =>
+    request<{ key: string; stored: SetupValue }>(`/setup/settings/${enc(key)}`, { method: "POST", ...json({ value }) }),
+  clearSetupSetting: (key: string) => request<{ key: string }>(`/setup/settings/${enc(key)}`, { method: "DELETE" }),
+  restartApi: () => request<{ restarting: boolean }>("/setup/restart", { method: "POST" }),
+  testTelegram: () => request<{ status: string; error: string | null }>("/alerts/channels/telegram/test", { method: "POST" }),
   walletStatus: (chain: string, address: string) =>
     request<WalletStatus>(`/wallets/${enc(chain)}/${enc(address)}/status`),
   wallets: (limit = 50, offset = 0) => request<WalletList>(`/wallets?limit=${limit}&offset=${offset}`),
