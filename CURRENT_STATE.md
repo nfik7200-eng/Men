@@ -1,8 +1,19 @@
 # Current State
 
-_Last updated: 2026-12-01 (first VPS run and live provider responses; earlier 2026-11-23: setup from the web app; earlier: lake storage layer Part A; earlier: Telegram alert delivery, off by default; earlier the same day: hardening fixes; before that: free provider expansion and the rebase repair below)_
+_Last updated: 2026-12-02 (frontend pages reorganized); earlier 2026-12-01 (first VPS run and live provider responses; earlier 2026-11-23: setup from the web app; earlier: lake storage layer Part A; earlier: Telegram alert delivery, off by default; earlier the same day: hardening fixes; before that: free provider expansion and the rebase repair below)_
 
 ## Phase
+
+**Frontend pages reorganized, 2026-12-02.**
+- **Providers page.** Replaced a single HTML table with two components:
+  - A stacked bar chart showing provider state distribution (healthy/degraded/unavailable/untested/disabled).
+  - A DataTable with sortable columns (provider, chain, status, configuration, last success, actions), allowing users to find providers by the column that matters.
+  - Extracted provider health checks and details into a collapsible actions panel per row.
+- **Chains page.** Regrouped connection and status info into two definition lists: "Network and head" (family, network, head hash) and "Connection" (status pill, provider used, observed time, retrieval time, usable providers, stored count).
+- **Tests.** Updated 5 test files (App, Chains, Providers) to query by role and table name instead of text content. Added tests for state chart ordering and registry sorting. All 363 frontend tests pass.
+- **Code quality.** Removed inline boolean helpers; now using semantic Pill components. Refactored ProviderRow into ProviderActions for better composition.
+
+
 **First VPS run, 2026-12-01.** BIP runs on the VPS (API loopback :8000, HTTPS frontend :8443, sign-in required). First real provider answers: publicnode-eth and solana-public pass live smoke; Ethereum block collection and Solana wallet ingestion stored real data. **Ethereum wallet ingestion does not work keyless**: PublicNode refuses address-less `eth_getLogs` beyond one block, so runs end `partial` with nothing stored until a credentialed Ethereum provider is configured. solana-public rate-limits block collection (HTTP 429 after 6 slots). Details in `IMPLEMENTATION_LOG.md`.
 
 **First real model, 2026-12-01.** 150 verified account-type labels (75 Ethereum wallets, from `eth_getCode` at block 26534904) and `wallet-classifier-ethereum 1.0.0` (status `trained`, data_kind `real`, uncalibrated, low-confidence predictions only; test sample tiny). No Solana model. publicnode-eth now returns HTTP 403 for `eth_getLogs` from the VPS.

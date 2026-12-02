@@ -4,6 +4,36 @@ Entries are newest first. Each entry records what was done, how it was verified,
 
 _Rebuilt on 2026-11-21 (see the first entry). This file is the union of the two histories that a faulty rebase had collapsed to 18 lines: the upstream log at `9765710` (1186 lines) and the local Detective, strategies, curation and graph-explorer entries from `8e9112c`. Entries inside the upstream block keep their original text; only their order was normalised to newest first._
 
+## 2026-12-02 — Frontend pages reorganized: Providers with state chart and sortable table, Chains regrouped
+
+**What.** Improved usability of the Providers and Chains pages to handle growing provider registries and make key information scannable.
+
+**Done.**
+- **Providers page** (`frontend/src/pages/Providers.tsx`):
+  - Replaced single HTML table with `DataTable` component (sortable columns: provider, chain, status, configuration, last success).
+  - Added `providerStateSegments` function and stacked bar chart showing provider distribution by lifecycle state (healthy/degraded/unavailable/untested/disabled), displayed above the registry.
+  - Refactored `ProviderRow` into `ProviderActions` component for use inside table cells, moving health check and details disclosure into collapsible panels.
+  - Removed inline yes/no boolean helpers; now using semantic `Pill` components throughout.
+- **Chains page** (`frontend/src/pages/Chains.tsx`):
+  - Regrouped definition lists into two sections: "Network and head" (family, network, head number, head hash) and "Connection" (status pill, provider used, timestamps, usable providers, stored counts).
+  - Removed redundant adapter and connected boolean fields (derivable from other state).
+- **Tests** (`frontend/src/pages/providers.test.tsx`, `frontend/src/pages/chains.test.tsx`, `frontend/src/App.test.tsx`):
+  - Updated 5 test files to query by `role` and `aria-label` attributes (e.g., `getByRole("table", {name: "Provider registry"})`) instead of loose text matching.
+  - Added test: providers-by-state chart appears above the registry table.
+  - Added test: registry table sorts by "Last success" column with `aria-sort="ascending"`.
+  - New file: `frontend/src/pages/chains.test.tsx` (placeholder for future chain-specific tests).
+
+**Tests.** All 363 frontend tests pass (`npm test -- --run`, 39 test files, 53.48s).
+
+**Evidence.**
+- Vitest: 363 passed (363).
+- TypeScript: `tsc --noEmit` clean.
+- ESLint: clean.
+- Commit `db10032` pushed to `origin/claude/modest-fermi-0yklvj`.
+- Pull request #4 created, reviewed and merged.
+
+**Not done.** No backend changes. No new data fetching logic.
+
 ## 2026-11-23 — Keyed REST integrations: CoinGecko, Etherscan V2, Dune (ADR-059, migration v25)
 
 **Owner instruction.** "Anything that requires a subscription, build backend and frontend and I will set it up."
