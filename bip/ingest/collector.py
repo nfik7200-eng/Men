@@ -91,8 +91,10 @@ class ChainCollector:
             "chain": "ethereum",
             "last_block_scanned": int(cursor) if cursor else None,
             "last_run": json.loads(raw) if raw else None,
+            "coverage_gaps": json.loads(self._repo.get_meta(GAPS_KEY) or "[]"),
             "limits": {
                 "blocks_per_run": self._cfg.blocks_per_run,
+                "max_lag_blocks": self._cfg.max_lag_blocks,
                 "min_native_value_eth": self._cfg.min_native_value_eth,
                 "max_receipts_per_run": self._cfg.max_receipts_per_run,
                 "max_rpc_calls_per_run": self._cfg.max_rpc_calls_per_run,
@@ -149,6 +151,8 @@ class ChainCollector:
             "first_block": None,
             "last_block": None,
             "finalized_head": None,
+            "lag_blocks": None,
+            "gap_recorded": None,
             "message": "",
             "not_covered": list(NOT_COVERED),
         }
@@ -176,17 +180,35 @@ class ChainCollector:
             finalized = fin[0].number
             m["finalized_head"] = finalized
             raw_cursor = self._repo.get_meta(CURSOR_KEY)
-            start = (
-                int(raw_cursor) + 1
-                if raw_cursor
-                else max(0, finalized - cfg.initial_lookback_blocks + 1)
-            )
+            fresh = max(0, finalized - cfg.blocks_per_run + 1)
+            if raw_cursor is None:
+                start = max(0, finalized - cfg.initial_lookback_blocks + 1)
+                last_hash = None
+            elif finalized - int(raw_cursor) > cfg.max_lag_blocks and fresh > int(raw_cursor) + 1:
+                # Too far behind: jump to live head and record the skipped blocks as a coverage gap.
+                start = fresh
+                reason = "lag exceeded max_lag_blocks"
+                self._checkpoints.skip_to(
+                    STREAM, start - 1, decoder_version=COLLECTOR_VERSION, reason=reason
+                )
+                self._record_gap(int(raw_cursor) + 1, start - 1, reason, CoverageStatus.SKIPPED)
+                self._repo.set_meta(CURSOR_KEY, str(start - 1))
+                self._repo.set_meta(HASH_KEY, "")
+                m["gap_recorded"] = {
+                    "from_block": int(raw_cursor) + 1,
+                    "to_block": start - 1,
+                    "reason": reason,
+                }
+                last_hash = None
+            else:
+                start = int(raw_cursor) + 1
+                last_hash = self._repo.get_meta(HASH_KEY)
             end = min(finalized, start + cfg.blocks_per_run - 1)
             if start > end:
+                m["lag_blocks"] = finalized - int(raw_cursor or end)
                 m["message"] = "Up to date with the finalized head."
                 return self._finish(m, adapter, budget)
             attempts: dict[str, int] = json.loads(self._repo.get_meta(ATTEMPTS_KEY) or "{}")
-            last_hash = self._repo.get_meta(HASH_KEY) if raw_cursor else None
             limit = cfg.max_rpc_calls_per_run - cfg.feed_call_reserve
             for number in range(start, end + 1):
                 if budget.calls >= limit:
@@ -297,6 +319,9 @@ class ChainCollector:
     def _finish(
         self, m: dict[str, Any], adapter: EthereumAdapter, budget: CallBudget
     ) -> dict[str, Any]:
+        cur_after = self._repo.get_meta(CURSOR_KEY)
+        if m.get("finalized_head") is not None and cur_after is not None:
+            m["lag_blocks"] = max(0, int(m["finalized_head"]) - int(cur_after))
         m["rpc_calls"] = budget.calls
         m["providers"] = sorted(adapter.providers_used)
         m["finished_at"] = utcnow().isoformat()

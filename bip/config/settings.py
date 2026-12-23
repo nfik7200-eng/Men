@@ -296,6 +296,30 @@ class WorkersSettings(BaseModel):
     web_feeds_enabled: bool = False
     """Fetch the configured web feeds (``web_feeds`` job). Contacts external sites."""
     web_feeds_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 60
+    auto_promote_enabled: bool = False
+    """Promote high-confidence open signals to a system watchlist (local only)."""
+    auto_promote_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
+    auto_promote_min_score: Annotated[float, Field(ge=0.0, le=100.0)] = 65.0
+    auto_promote_min_confidence: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4
+    auto_promote_max_per_run: Annotated[int, Field(ge=1, le=50)] = 5
+    auto_promote_max_watchlist_entries: Annotated[int, Field(ge=1, le=500)] = 50
+    auto_promote_watchlist_name: Annotated[str, Field(min_length=1, max_length=80)] = (
+        "autonomous-signals"
+    )
+    auto_research_enabled: bool = False
+    """Run bounded local-AI/deterministic research on top unresearched signals."""
+    auto_research_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
+    auto_research_max_per_run: Annotated[int, Field(ge=1, le=5)] = 1
+    auto_research_min_score: Annotated[float, Field(ge=0.0, le=100.0)] = 65.0
+    auto_research_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 24
+    provider_health_enabled: bool = False
+    """Scheduled RPC provider health probe (contacts configured providers)."""
+    provider_health_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
+    freshness_watchdog_enabled: bool = False
+    """Check stored chain freshness and raise deduplicated alerts when stale (local only)."""
+    freshness_watchdog_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
+    freshness_stale_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
+    freshness_alert_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6
     max_backoff_hours: Annotated[int, Field(ge=1, le=72)] = 24
     closed_signal_retention_days: Annotated[int, Field(ge=1, le=3650)] = 90
     job_history_days: Annotated[int, Field(ge=1, le=3650)] = 90
@@ -315,6 +339,9 @@ class CollectorSettings(BaseModel):
     """Finalized blocks read per run (one full-block call each)."""
     initial_lookback_blocks: Annotated[int, Field(ge=1, le=1000)] = 20
     """Where the very first run starts, counted back from the finalized head."""
+    max_lag_blocks: Annotated[int, Field(ge=10, le=1_000_000)] = 2_000
+    """When the cursor is further behind the finalized head than this, jump to the head and
+    record the skipped range as a coverage gap instead of reading ever-staler blocks."""
     min_native_value_eth: Annotated[int, Field(ge=1, le=1_000_000)] = 10
     """A top-level native transfer is stored when it moves at least this much ETH."""
     max_receipts_per_run: Annotated[int, Field(ge=1, le=150)] = 40

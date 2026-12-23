@@ -200,6 +200,43 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                     contacts_providers=True,
                 )
             )
+    if w.auto_promote_enabled:
+        jobs.append(
+            Job(
+                "auto_promote",
+                timedelta(minutes=w.auto_promote_interval_minutes),
+                lambda: _auto_promote(ctx),
+                "Promote high-confidence open signals into the autonomous watchlist. Local database only.",
+            )
+        )
+    if w.auto_research_enabled:
+        jobs.append(
+            Job(
+                "auto_research",
+                timedelta(minutes=w.auto_research_interval_minutes),
+                lambda: _auto_research(ctx),
+                "Run bounded local-AI/deterministic research on top unresearched signals.",
+            )
+        )
+    if w.provider_health_enabled:
+        jobs.append(
+            Job(
+                "provider_health",
+                timedelta(minutes=w.provider_health_interval_minutes),
+                lambda: _provider_health(ctx),
+                "Probe configured RPC providers for identity and head health. CONTACTS PROVIDERS.",
+                contacts_providers=True,
+            )
+        )
+    if w.freshness_watchdog_enabled:
+        jobs.append(
+            Job(
+                "freshness_watchdog",
+                timedelta(minutes=w.freshness_watchdog_interval_minutes),
+                lambda: _freshness_watchdog(ctx),
+                "Check chain data freshness and raise deduplicated alerts when stale. Local database only.",
+            )
+        )
     return jobs
 
 
@@ -484,3 +521,48 @@ def _refresh(ctx: AppContext) -> str:
     finally:
         ctx.ingest_lock.release()
     return f"{len(outcomes)} wallet(s): {', '.join(outcomes) or 'none on any watchlist'}"
+
+
+def _auto_promote(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_auto_promote
+
+    r = run_auto_promote(ctx)
+    if r.get("skipped_cap"):
+        return f"skipped: watchlist at cap ({r['total_entries']} entries)"
+    return (
+        f"promoted {r['promoted']}, skipped_existing {r['skipped_existing']}, "
+        f"total_entries {r['total_entries']}"
+    )
+
+
+def _auto_research(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_auto_research
+
+    r = run_auto_research(ctx)
+    mode = "llm" if r["use_llm"] else "deterministic"
+    suffix = " (busy)" if r["busy"] else ""
+    return (
+        f"{mode}: started {r['started']}, completed {r['completed']}, "
+        f"cooldown {r['skipped_cooldown']}{suffix}"
+    )
+
+
+def _provider_health(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_provider_health
+
+    r = run_provider_health(ctx)
+    return (
+        f"checked {r['checked']}: {r['healthy']} healthy, "
+        f"{r['failed']} failed, {r['skipped']} skipped"
+    )
+
+
+def _freshness_watchdog(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_freshness_watchdog
+
+    r = run_freshness_watchdog(ctx)
+    stale = ", ".join(r["stale_chains"]) or "none"
+    return (
+        f"checked {r['checked_chains']} chain(s), stale: {stale}, "
+        f"alerts_created: {r['alerts_created']}"
+    )
