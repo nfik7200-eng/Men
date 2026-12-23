@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import time
+from typing import Any
+
 from fastapi import APIRouter
 
 from bip import __version__
@@ -9,7 +12,21 @@ from bip.core.exceptions import StorageLimitError
 from bip.db.engine import check_connectivity
 from bip.db.types import utcnow
 
+_STARTED_AT = time.monotonic()
+
 router = APIRouter(tags=["system"])
+liveness_router = APIRouter(tags=["system"])
+
+
+@liveness_router.get("/healthz", include_in_schema=True)
+def get_healthz() -> dict[str, Any]:
+    """Lightweight unauthenticated liveness probe (no database or secret exposure)."""
+    return {
+        "status": "ok",
+        "service": "bip-api",
+        "version": __version__,
+        "uptime_seconds": round(max(0.0, time.monotonic() - _STARTED_AT), 2),
+    }
 
 
 @router.get("/health", response_model=Health)

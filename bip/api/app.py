@@ -328,6 +328,7 @@ def create_app(
         redoc_url=None,
     )
     install_error_handlers(app)
+    app.include_router(health.liveness_router)
     for module in (
         auth,
         provider_intel,  # before `providers`: its static /providers/... paths must match first

@@ -237,6 +237,36 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Check chain data freshness and raise deduplicated alerts when stale. Local database only.",
             )
         )
+    if w.gap_backfill_enabled:
+        jobs.append(
+            Job(
+                "ethereum_gap_backfill",
+                timedelta(minutes=w.gap_backfill_interval_minutes),
+                lambda: _gap_backfill(ctx, 'ethereum'),
+                "Low-priority spare-budget fill of recorded Ethereum block gaps. CONTACTS PROVIDERS.",
+                contacts_providers=True,
+            )
+        )
+    if w.extra_evm_scan_enabled:
+        for extra_chain in w.extra_evm_chains:
+            jobs.append(
+                Job(
+                    f"{extra_chain}_scan",
+                    timedelta(minutes=w.collector_interval_minutes),
+                    lambda c=extra_chain: _extra_evm_scan(ctx, c),
+                    f"Bounded finalized {extra_chain} block scan with jump-to-head lag protection. CONTACTS PROVIDERS.",
+                    contacts_providers=True,
+                )
+            )
+    if w.catalyst_brief_enabled:
+        jobs.append(
+            Job(
+                "catalyst_brief",
+                timedelta(minutes=w.catalyst_brief_interval_minutes),
+                lambda: _catalyst_brief(ctx),
+                "Correlate zero-key off-chain catalysts with on-chain signals via local Ollama.",
+            )
+        )
     return jobs
 
 
@@ -566,3 +596,38 @@ def _freshness_watchdog(ctx: AppContext) -> str:
         f"checked {r['checked_chains']} chain(s), stale: {stale}, "
         f"alerts_created: {r['alerts_created']}"
     )
+
+
+def _gap_backfill(ctx: AppContext, chain: str = 'ethereum') -> str:
+    from bip.ingest.gap_backfill import LowPriorityGapBackfill
+
+    w = ctx.settings.workers
+    worker = LowPriorityGapBackfill(
+        ctx.router,
+        ctx.repo,
+        ctx.settings,
+        chain=chain,
+        max_blocks_per_run=w.gap_backfill_max_blocks_per_run,
+        max_rpc_calls_per_run=w.gap_backfill_max_rpc_calls_per_run,
+        min_spare_budget_ratio=w.gap_backfill_min_spare_budget_ratio,
+    )
+    return worker.run().summary()
+
+
+def _extra_evm_scan(ctx: AppContext, chain: str) -> str:
+    from bip.ingest.collector import ChainCollector
+
+    res = ChainCollector(ctx.router, ctx.repo, ctx.settings, chain=chain).run()
+    return f"{chain}: status={res.get('status')} blocks={res.get('blocks_scanned', 0)}"
+
+
+def _catalyst_brief(ctx: AppContext) -> str:
+    from bip.research.catalyst_brief import CatalystBriefPipeline, OnChainSignalRef
+    from bip.research.llm import build_provider
+    from bip.sources.free_data import FreeDataHub
+
+    hub = FreeDataHub()
+    llm = build_provider(ctx.settings.ai)
+    pipeline = CatalystBriefPipeline(hub, llm)
+    brief = pipeline.generate_brief([])
+    return f"brief model={brief.model_used} catalysts={brief.catalysts_considered} leads={len(brief.correlated_leads)}"

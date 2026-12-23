@@ -239,3 +239,49 @@ def signal_ranking_runs(
 @router.get("/signal-ranking/runs/{run_id}")
 def signal_ranking_run(ctx: Context, run_id: Annotated[int, Path(ge=1)]) -> dict[str, Any]:
     return ctx.ranking.run(run_id)
+
+
+# ------------------------------------------------------------------ Live Categorizer & Retraining
+
+
+def _live_pipeline(ctx: Context):
+    from bip.ml.live_classifier import LiveRetrainingPipeline
+
+    return LiveRetrainingPipeline(ctx.settings.resolved_data_root / "ml" / "live_models")
+
+
+class LiveFeedbackBody(Body):
+    chain: str
+    address: str
+    category: str
+    features: dict[str, float | None]
+    actor: str = "operator"
+
+
+@router.get("/live/status")
+def live_ml_status(ctx: Context) -> dict[str, Any]:
+    return _live_pipeline(ctx).status()
+
+
+@router.post("/live/feedback")
+def live_ml_feedback(body: LiveFeedbackBody, ctx: Context) -> dict[str, Any]:
+    from bip.ml.live_classifier import TrainingFeedback
+
+    item = TrainingFeedback(
+        chain=body.chain,
+        address=body.address,
+        category=body.category,
+        features=body.features,
+        actor=body.actor,
+    )
+    return _live_pipeline(ctx).record_feedback(item)
+
+
+@router.post("/live/retrain")
+def live_ml_retrain(ctx: Context) -> dict[str, Any]:
+    return _live_pipeline(ctx).retrain().to_dict()
+
+
+@router.post("/live/rollback")
+def live_ml_rollback(ctx: Context) -> dict[str, Any]:
+    return _live_pipeline(ctx).rollback()

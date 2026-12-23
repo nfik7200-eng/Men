@@ -103,7 +103,7 @@ def test_no_eligible_provider_explains_why(tmp_path: Path) -> None:
     with pytest.raises(NoEligibleProviderError) as info2:
         router.call("ethereum", "eth_sendRawTransaction", [])
     assert all(
-        "not supported" in r or "Set " in r or "adapter" in r for r in info2.value.reasons.values()
+        "not supported" in r or "Set " in r or "adapter" in r or r == "disabled" for r in info2.value.reasons.values()
     )
     engine.dispose()
 

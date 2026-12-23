@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-214 routes in 21 groups.
+219 routes in 21 groups.
 
 ### auth
 
@@ -898,6 +898,10 @@ Parameters: `investigation_id` (path, required): integer (>=1); `run_id` (path, 
 | GET | `/api/v1/ml/labels` | viewer | List Labels |
 | POST | `/api/v1/ml/labels` | analyst | Import Labels |
 | POST | `/api/v1/ml/labels/{label_id}/reviews` | analyst | Review Label |
+| POST | `/api/v1/ml/live/feedback` | admin | Live Ml Feedback |
+| POST | `/api/v1/ml/live/retrain` | admin | Live Ml Retrain |
+| POST | `/api/v1/ml/live/rollback` | admin | Live Ml Rollback |
+| GET | `/api/v1/ml/live/status` | viewer | Live Ml Status |
 | GET | `/api/v1/ml/models` | viewer | List Models |
 | GET | `/api/v1/ml/models/{name}/{version}` | viewer | Get Model |
 | GET | `/api/v1/ml/models/{name}/{version}/drift` | viewer | Model Drift: Feature drift since the model was registered. Not an accuracy measure (see caveats). |
@@ -950,6 +954,12 @@ Body (`*` required): `labels` *: list of LabelIn
 Parameters: `label_id` (path, required): integer (>=1, <=9007199254740992)
 
 Body (`*` required): `decision` *: `accepted` | `rejected` | `needs_evidence`; `reviewer` *: string (len>=1, len<=80); `note`: null or string (len<=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/ml/live/feedback</code></summary>
+
+Body (`*` required): `chain` *: string; `address` *: string; `category` *: string; `features` *: object; `actor`: string
 
 </details>
 
@@ -1283,6 +1293,7 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 | GET | `/api/v1/system/lake` | viewer | Lake Status: Silver lake tables exported from the database: committed files, rows, bytes per row and a |
 | POST | `/api/v1/system/lake/export` | admin | Lake Export: Admin: export one bounded batch of stored rows into the Silver lake (local only). |
 | GET | `/api/v1/system/usage` | viewer | Usage |
+| GET | `/healthz` | viewer | Get Healthz: Lightweight unauthenticated liveness probe (no database or secret exposure). |
 
 <details><summary><code>POST /api/v1/system/backups/{name}/verify</code></summary>
 

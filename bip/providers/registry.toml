@@ -829,3 +829,230 @@ docs_url = "https://docs.routescan.io"
 terms_url = "https://routescan.io/"
 sources = ["https://docs.routescan.io/plans-and-limits/rate-limits", "https://routescan.io/pricing", "https://routescan.io/products/etherscan-api", "https://routescan.io/products/data-api", "https://docs.routescan.io/api/conventions"]
 notes = "Indexed data API, not an independent RPC source; no adapter. EVM only, no Solana. api.routescan.io/v2/network/mainnet/evm/1/etherscan/api; key optional on free tier (apikey header). Free plans need a backlink or 'Powered by Routescan.io APIs' mention unless private use. ToS URL not found; terms_url is the site root."
+
+# ---------------------------------------------------------------- Free keyless EVM failover pool (Ethereum, Base, Arbitrum, BNB)
+
+[[provider]]
+id = "llamarpc-eth"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "llamarpc"
+name = "LlamaRPC Ethereum"
+operator = "DefiLlama"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://eth.llamarpc.com"
+allowed_hosts = ["eth.llamarpc.com"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free public keyless RPC; fair-use shared per-IP rate limits."
+docs_url = "https://llamarpc.com/"
+terms_url = "https://llamarpc.com/"
+sources = ["https://llamarpc.com/"]
+notes = "Free keyless Ethereum mainnet RPC by DefiLlama for failover pooling."
+
+[[provider]]
+id = "drpc-public-eth"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "drpc"
+name = "dRPC Public Ethereum"
+operator = "dRPC"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://eth.drpc.org"
+allowed_hosts = ["eth.drpc.org"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free public keyless RPC; fair-use shared limits."
+docs_url = "https://drpc.org/chainlist/ethereum"
+terms_url = "https://drpc.org/terms"
+sources = ["https://drpc.org/chainlist/ethereum"]
+notes = "Free keyless Ethereum mainnet RPC for failover pooling."
+
+[[provider]]
+id = "onerpc-eth"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "automata"
+name = "1RPC Ethereum"
+operator = "Automata Network"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["ethereum"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://1rpc.io/eth"
+allowed_hosts = ["1rpc.io"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 3.0
+rate_limit = "Free public keyless RPC; fair-use shared limits."
+docs_url = "https://docs.1rpc.io/"
+terms_url = "https://www.1rpc.io/terms"
+sources = ["https://docs.1rpc.io/"]
+notes = "Privacy-preserving free keyless Ethereum RPC for failover pooling."
+
+[[provider]]
+id = "base-mainnet-public"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "base"
+name = "Base Mainnet Public RPC"
+operator = "Base"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["base"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://mainnet.base.org"
+allowed_hosts = ["mainnet.base.org"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Official Base public RPC; fair-use rate limits."
+docs_url = "https://docs.base.org/docs/network-information/"
+terms_url = "https://base.org/terms-of-service"
+sources = ["https://docs.base.org/docs/network-information/"]
+notes = "Official free keyless Base mainnet (chain id 8453) RPC."
+
+[[provider]]
+id = "publicnode-base"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "allnodes"
+name = "PublicNode Base"
+operator = "Allnodes"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["base"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://base-rpc.publicnode.com"
+allowed_hosts = ["base-rpc.publicnode.com"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free public keyless RPC; bounded checks."
+docs_url = "https://www.publicnode.com/"
+terms_url = "https://www.publicnode.com/terms"
+sources = ["https://www.publicnode.com/"]
+notes = "Free keyless Base mainnet failover RPC."
+
+[[provider]]
+id = "arbitrum-one-public"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "offchainlabs"
+name = "Arbitrum One Public RPC"
+operator = "Offchain Labs"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["arbitrum"]
+network = "one"
+access = "public"
+endpoint_url = "https://arb1.arbitrum.io/rpc"
+allowed_hosts = ["arb1.arbitrum.io"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Official Arbitrum One public RPC; fair-use rate limits."
+docs_url = "https://docs.arbitrum.io/build-decentralized-apps/reference/node-providers"
+terms_url = "https://arbitrum.io/tos"
+sources = ["https://docs.arbitrum.io/build-decentralized-apps/reference/node-providers"]
+notes = "Official free keyless Arbitrum One (chain id 42161) RPC."
+
+[[provider]]
+id = "publicnode-arb"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "allnodes"
+name = "PublicNode Arbitrum One"
+operator = "Allnodes"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["arbitrum"]
+network = "one"
+access = "public"
+endpoint_url = "https://arbitrum-one-rpc.publicnode.com"
+allowed_hosts = ["arbitrum-one-rpc.publicnode.com"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free public keyless RPC; bounded checks."
+docs_url = "https://www.publicnode.com/"
+terms_url = "https://www.publicnode.com/terms"
+sources = ["https://www.publicnode.com/"]
+notes = "Free keyless Arbitrum One failover RPC."
+
+[[provider]]
+id = "bnb-public"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "bnbchain"
+name = "BNB Smart Chain Public RPC"
+operator = "BNB Chain"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["bnb"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://bsc-dataseed.binance.org"
+allowed_hosts = ["bsc-dataseed.binance.org"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Official BNB Chain public RPC; fair-use rate limits."
+docs_url = "https://docs.bnbchain.org/bnb-smart-chain/developers/rpc/"
+terms_url = "https://www.bnbchain.org/en/terms"
+sources = ["https://docs.bnbchain.org/bnb-smart-chain/developers/rpc/"]
+notes = "Official free keyless BNB Smart Chain (chain id 56) RPC."
+
+[[provider]]
+id = "publicnode-bnb"
+documentation_basis = "official_docs"
+documentation_checked = "2026-12-23"
+infrastructure = "allnodes"
+name = "PublicNode BNB Smart Chain"
+operator = "Allnodes"
+kind = "rpc"
+protocol = "evm-jsonrpc"
+chains = ["bnb"]
+network = "mainnet"
+access = "public"
+endpoint_url = "https://bsc-rpc.publicnode.com"
+allowed_hosts = ["bsc-rpc.publicnode.com"]
+enabled = false
+methods = ["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getBalance",
+           "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getLogs",
+           "eth_getTransactionCount", "eth_getCode"]
+client_rps = 4.0
+rate_limit = "Free public keyless RPC; bounded checks."
+docs_url = "https://www.publicnode.com/"
+terms_url = "https://www.publicnode.com/terms"
+sources = ["https://www.publicnode.com/"]
+notes = "Free keyless BNB Smart Chain failover RPC."

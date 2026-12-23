@@ -318,6 +318,15 @@ class WorkersSettings(BaseModel):
     freshness_watchdog_enabled: bool = False
     """Check stored chain freshness and raise deduplicated alerts when stale (local only)."""
     freshness_watchdog_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
+    gap_backfill_enabled: bool = False
+    gap_backfill_interval_minutes: Annotated[int, Field(ge=5, le=1440)] = 30
+    gap_backfill_max_blocks_per_run: Annotated[int, Field(ge=1, le=200)] = 10
+    gap_backfill_max_rpc_calls_per_run: Annotated[int, Field(ge=2, le=500)] = 25
+    gap_backfill_min_spare_budget_ratio: Annotated[float, Field(ge=0.0, le=1.0)] = 0.25
+    extra_evm_scan_enabled: bool = False
+    extra_evm_chains: tuple[str, ...] = ('base', 'arbitrum', 'bnb')
+    catalyst_brief_enabled: bool = False
+    catalyst_brief_interval_minutes: Annotated[int, Field(ge=15, le=1440)] = 120
     freshness_stale_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
     freshness_alert_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6
     max_backoff_hours: Annotated[int, Field(ge=1, le=72)] = 24
@@ -634,6 +643,13 @@ class AlertSettings(BaseModel):
     per_run_limit: Annotated[int, Field(ge=1, le=200)] = 20
     min_send_interval_s: Annotated[float, Field(ge=1.0, le=60)] = 1.0
     delivery_interval_minutes: Annotated[int, Field(ge=1, le=60)] = 1
+    webhook_url: str | None = None
+    smtp_host: str | None = None
+    smtp_port: Annotated[int, Field(ge=1, le=65535)] = 587
+    smtp_sender: str | None = None
+    smtp_recipient: str | None = None
+    outbound_dedupe_ttl_s: Annotated[float, Field(ge=0.0, le=86400.0)] = 300.0
+    outbound_max_per_minute: Annotated[int, Field(ge=1, le=120)] = 10
 
     @model_validator(mode="after")
     def _chat_id_when_enabled(self) -> Self:
