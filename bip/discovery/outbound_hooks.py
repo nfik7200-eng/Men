@@ -248,3 +248,83 @@ class ProactiveAlertRouter:
             title=f"Watched wallet move on {chain} ({address[:10]}...): {summary[:140]}",
         )
         return self.dispatch(msg, dedupe_key=f"wallet:{chain}:{address.lower()}:{summary[:40]}")
+
+_INTEL_ROUTER_LOCK = threading.Lock()
+_INTEL_ROUTERS: dict[tuple[Any, ...], ProactiveAlertRouter] = {}
+
+
+def build_outbound_router(alerts_settings: Any) -> ProactiveAlertRouter | None:
+    """Build a cached ProactiveAlertRouter from AlertsSettings if webhook or SMTP is enabled.
+
+    Returns None when neither webhook nor SMTP targets are configured (default safe no-op).
+    """
+    webhook_url = (getattr(alerts_settings, "webhook_url", None) or "").strip()
+    smtp_host = (getattr(alerts_settings, "smtp_host", None) or "").strip()
+    smtp_sender = (getattr(alerts_settings, "smtp_sender", None) or "").strip()
+    smtp_recipient = (getattr(alerts_settings, "smtp_recipient", None) or "").strip()
+    smtp_port = int(getattr(alerts_settings, "smtp_port", 587) or 587)
+    dedupe_ttl = float(getattr(alerts_settings, "outbound_dedupe_ttl_s", 300.0) or 300.0)
+    max_per_min = int(getattr(alerts_settings, "outbound_max_per_minute", 10) or 10)
+
+    has_webhook = bool(webhook_url)
+    has_email = bool(smtp_host and smtp_sender and smtp_recipient)
+    if not (has_webhook or has_email):
+        return None
+
+    key = (
+        webhook_url,
+        smtp_host,
+        smtp_port,
+        smtp_sender,
+        smtp_recipient,
+        dedupe_ttl,
+        max_per_min,
+    )
+    with _INTEL_ROUTER_LOCK:
+        router = _INTEL_ROUTERS.get(key)
+        if router is not None:
+            return router
+        channels: list[ExternalChannel] = []
+        if has_webhook:
+            channels.append(WebhookChannel(webhook_url))
+        if has_email:
+            channels.append(
+                EmailAlertChannel(
+                    smtp_host=smtp_host,
+                    smtp_port=smtp_port,
+                    sender=smtp_sender,
+                    recipient=smtp_recipient,
+                )
+            )
+        router = ProactiveAlertRouter(
+            channels,
+            dedupe_ttl_s=dedupe_ttl,
+            max_per_minute=max_per_min,
+        )
+        _INTEL_ROUTERS[key] = router
+        return router
+
+
+def dispatch_intel_alert(
+    alerts_settings: Any,
+    *,
+    alert_key: str,
+    severity: str,
+    title: str,
+    dedupe_key: str | None = None,
+    router: ProactiveAlertRouter | None = None,
+) -> DispatchReport | None:
+    """Opt-in outbound alert dispatch for CRITICAL rug-risk or high-conviction intel alerts.
+
+    Silent no-op returning None when no outbound webhook/email target is configured.
+    """
+    active_router = router if router is not None else build_outbound_router(alerts_settings)
+    if active_router is None:
+        return None
+    msg = AlertMessage(
+        alert_key=alert_key,
+        signal_id=0,
+        severity=severity,
+        title=title,
+    )
+    return active_router.dispatch(msg, dedupe_key=dedupe_key or f"intel:{alert_key}:{severity}")

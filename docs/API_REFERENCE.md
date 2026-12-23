@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-219 routes in 21 groups.
+230 routes in 22 groups.
 
 ### auth
 
@@ -543,6 +543,92 @@ Parameters: `chain` (path, required): string (len<=32); `direction` (path, requi
 <details><summary><code>POST /api/v1/ingestion/wallet/{chain}/{address}</code></summary>
 
 Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path, required): string (len>=1, len<=100); `limit` (query): integer (>=1, <=50) or null
+
+</details>
+
+### intel
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| POST | `/api/v1/intel/forensics/clusters` | viewer | Forensics Clusters: Trace funding clusters, peel chains, and optional wash-trading loops. |
+| POST | `/api/v1/intel/forensics/rug-risk` | viewer | Forensics Rug Risk: Compute an explainable 0-100 rug-pull / liquidity-drain risk assessment. |
+| GET | `/api/v1/intel/investor/theses` | viewer | List Theses: List persisted investment theses along with win-rate summary statistics. |
+| POST | `/api/v1/intel/investor/theses` | analyst | Create Thesis: Create a new persisted investment thesis. |
+| PATCH | `/api/v1/intel/investor/theses/{thesis_id}` | analyst | Update Thesis: Update or close an existing investment thesis. |
+| POST | `/api/v1/intel/investor/tokenomics` | viewer | Investor Tokenomics: Analyze circulating float, FDV/MCap, 12m dilution overhang, TVL/FDV, and revenue yield. |
+| POST | `/api/v1/intel/trader/flow` | viewer | Trader Flow: Analyze smart-money accumulation vs distribution, whale divergence, and DEX slippage. |
+| POST | `/api/v1/intel/trader/position-size` | viewer | Trader Position Size: Calculate fractional-Kelly position sizing capped by risk % and DEX liquidity. |
+| GET | `/api/v1/intel/trader/setups` | viewer | List Setups: List persisted trade setups along with R-multiple expectancy metrics. |
+| POST | `/api/v1/intel/trader/setups` | analyst | Create Setup: Log a new trade setup. |
+| PATCH | `/api/v1/intel/trader/setups/{setup_id}` | analyst | Update Setup: Update a trade setup or record its realized R-multiple. |
+
+<details><summary><code>POST /api/v1/intel/forensics/clusters</code></summary>
+
+Body (`*` required): `transfers`: list of TransferIn; `swaps`: list of SwapIn; `min_cluster_size`: integer (>=2.0, <=50.0); `sync_window_s`: number (>=1.0, <=86400.0); `wash_window_s`: number (>=1.0, <=86400.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/forensics/rug-risk</code></summary>
+
+Body (`*` required): `symbol`: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `mint_authority_active`: boolean; `freeze_authority_active`: boolean; `top10_holder_pct`: number (>=0.0, <=100.0); `lp_locked_or_burned_pct`: number (>=0.0, <=100.0); `liquidity_drain_velocity_pct_per_hr`: number (>=0.0, <=1000.0); `wash_trade_ratio`: number (>=0.0, <=1.0); `insider_cluster_count`: integer (>=0.0, <=1000.0); `contract_unverified`: boolean; `sell_tax_pct`: number (>=0.0, <=100.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/investor/theses</code></summary>
+
+Parameters: `status` (query): null or string (len<=32); `asset_symbol` (query): null or string (len<=32); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/investor/theses</code></summary>
+
+Body (`*` required): `asset_symbol` *: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `entry_thesis` *: string (len>=3, len<=4000); `invalidation_criteria` *: string (len>=3, len<=2000); `catalyst_timeline`: string (len<=1000); `conviction`: integer (>=1.0, <=5.0); `outcome_notes`: string (len<=2000)
+
+</details>
+
+<details><summary><code>PATCH /api/v1/intel/investor/theses/{thesis_id}</code></summary>
+
+Parameters: `thesis_id` (path, required): integer (>=1)
+
+Body (`*` required): `entry_thesis`: null or string (len>=3, len<=4000); `invalidation_criteria`: null or string (len>=3, len<=2000); `catalyst_timeline`: null or string (len<=1000); `conviction`: integer (>=1.0, <=5.0) or null; `status`: `OPEN` | `VALIDATED` | `INVALIDATED` | `CLOSED` or null; `outcome_notes`: null or string (len<=2000)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/investor/tokenomics</code></summary>
+
+Body (`*` required): `symbol` *: string (len>=1, len<=32); `circulating_supply` *: number; `total_supply` *: number; `price_usd` *: number; `unlock_12m_tokens`: number (>=0.0); `tvl_usd`: number (>=0.0); `annualized_revenue_usd`: number (>=0.0); `treasury_runway_months`: null or number (>=0.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trader/flow</code></summary>
+
+Body (`*` required): `events` *: list of FlowEventIn; `pool_liquidity_usd` *: number (>=0.0); `order_size_usd`: number (>=0.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trader/position-size</code></summary>
+
+Body (`*` required): `equity_usd` *: number; `entry_price` *: number; `stop_price` *: number; `win_rate` *: number (>=0.0, <=1.0); `avg_rr` *: number; `max_risk_pct`: number (<=1.0); `kelly_fraction`: number (<=1.0); `pool_liquidity_usd`: null or number (>=0.0); `max_slippage_bps`: number (<=5000.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/trader/setups</code></summary>
+
+Parameters: `status` (query): null or string (len<=32); `symbol` (query): null or string (len<=32); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trader/setups</code></summary>
+
+Body (`*` required): `symbol` *: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `direction` *: `LONG` | `SHORT` | `WATCH`; `entry_price` *: number; `stop_price` *: number; `target_price` *: number; `status`: `PLANNED` | `ACTIVE` | `CLOSED_WIN` | `CLOSED_LOSS` | `CANCELLED`; `realized_r`: null or number; `notes`: string (len<=2000)
+
+</details>
+
+<details><summary><code>PATCH /api/v1/intel/trader/setups/{setup_id}</code></summary>
+
+Parameters: `setup_id` (path, required): integer (>=1)
+
+Body (`*` required): `status`: `PLANNED` | `ACTIVE` | `CLOSED_WIN` | `CLOSED_LOSS` | `CANCELLED` or null; `realized_r`: null or number; `notes`: null or string (len<=2000); `entry_price`: null or number; `stop_price`: null or number; `target_price`: null or number
 
 </details>
 

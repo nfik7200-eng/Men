@@ -28,9 +28,23 @@ ADMIN_ANY = re.compile(r"^/(users|audit|setup)(/|$)")
 ADMIN_WRITE = re.compile(r"^/alerts/channels/")
 """Mutating routes under an analyst prefix that contact an external service (Telegram test)."""
 
+VIEWER_COMPUTE = tuple(
+    re.compile(p)
+    for p in (
+        r"^/intel/forensics/rug-risk$",
+        r"^/intel/forensics/clusters$",
+        r"^/intel/investor/tokenomics$",
+        r"^/intel/trader/position-size$",
+        r"^/intel/trader/flow$",
+    )
+)
+"""Stateless analytical POST routes over caller-supplied inputs (no state mutation)."""
+
 ANALYST_WRITE = tuple(
     re.compile(p)
     for p in (
+        r"^/intel/investor/theses(/|$)",
+        r"^/intel/trader/setups(/|$)",
         r"^/watchlists(/|$)",
         r"^/investigations(/|$)",
         r"^/intelligence/analyze/",
@@ -69,6 +83,8 @@ def required_role(method: str, path: str) -> str | None:
         return "viewer"
     if ADMIN_WRITE.match(path):
         return "admin"
+    if method.upper() == "POST" and any(p.match(path) for p in VIEWER_COMPUTE):
+        return "viewer"
     if any(p.match(path) for p in ANALYST_WRITE):
         return "analyst"
     return "admin"
