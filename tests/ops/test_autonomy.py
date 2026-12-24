@@ -14,6 +14,7 @@ from bip.config import load_settings
 from bip.db import schema
 from bip.db.engine import create_db_engine
 from bip.db.types import utcnow
+from bip.ml.labels import LabelIn, LabelStore
 from bip.ops.autonomy import (
     WATCHDOG_DETECTOR_ID,
     WATCHDOG_RULE_NAME,
@@ -348,3 +349,35 @@ def test_build_jobs_registers_autonomy_jobs_only_when_enabled(tmp_path: Path) ->
                 assert jn in names
     finally:
         rig_on.dispose()
+
+
+def test_auto_promote_prunes_verified_contracts_but_keeps_confirmed_eoas(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, mode="disabled", settings={"workers": {"auto_promote_enabled": True}})
+    try:
+        with TestClient(rig.app):
+            ctx = rig.app.state.bip
+            eoa, contract = addr(0x11), addr(0x22)
+            _insert_signal(ctx, key="s1", subject_ref=eoa, score=90.0, confidence=0.9)
+            _insert_signal(ctx, key="s2", subject_ref=contract, score=80.0, confidence=0.9)
+            assert run_auto_promote(ctx)["promoted"] == 2
+
+            LabelStore(ctx.repo).add(
+                [
+                    LabelIn(
+                        chain="ethereum",
+                        address=a,
+                        label="smart_contract",
+                        value=value,
+                        status="verified",
+                        source="test",
+                        observed_at=utcnow(),
+                    )
+                    for a, value in ((eoa, False), (contract, True))
+                ]
+            )
+            result = run_auto_promote(ctx)
+            assert result["pruned_contracts"] == 1
+            wl = ctx.repo.get_watchlist(result["watchlist_id"])
+            assert [e.address.lower() for e in wl.entries] == [eoa.lower()]
+    finally:
+        rig.dispose()

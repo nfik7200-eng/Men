@@ -17,9 +17,9 @@ from bip.chains.common import integer
 from bip.chains.ethereum.parse import quantity
 from bip.chains.identity import EXPECTED_IDENTITY, identity_matches
 from bip.core.exceptions import BIPError
-from bip.db.errors import InvalidRecordError
 from bip.core.logging import get_logger
 from bip.db import schema
+from bip.db.errors import InvalidRecordError
 from bip.db.types import utcnow
 from bip.discovery.detectors import DetectorInfo, DetectorOutput, RawCandidate
 from bip.discovery.worthy_wallets import discover_worthy_wallets, is_known_noise_address
@@ -71,10 +71,32 @@ def _ensure_watchlist(ctx: AppContext, name: str) -> int:
     return created.id
 
 
+def _prune_contract_entries(ctx: AppContext, watchlist_id: int) -> int:
+    """Drop automatically added entries later verified to be smart contracts."""
+    t = schema.wallet_labels
+    with ctx.repo.transaction() as conn:
+        contracts = {
+            (str(r.chain), str(r.address).lower())
+            for r in conn.execute(
+                select(t.c.chain, t.c.address).where(
+                    t.c.label == "smart_contract", t.c.value.is_(True)
+                )
+            )
+        }
+    pruned = 0
+    for entry in ctx.repo.get_watchlist(watchlist_id).entries:
+        automatic = (entry.note or "").startswith(("auto-promoted", "worthy-wallet"))
+        if automatic and (entry.chain, entry.address.lower()) in contracts:
+            ctx.repo.remove_watchlist_entry(watchlist_id, entry.id)
+            pruned += 1
+    return pruned
+
+
 def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
     """Promote high-confidence unpromoted open signals into the autonomous watchlist."""
     w = ctx.settings.workers
     wl_id = _ensure_watchlist(ctx, w.auto_promote_watchlist_name)
+    pruned = _prune_contract_entries(ctx, wl_id)
     wl = ctx.repo.get_watchlist(wl_id)
     existing = {(e.chain, e.address.lower()) for e in wl.entries}
     total_entries = len(wl.entries)
@@ -86,6 +108,7 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
             "skipped_existing": 0,
             "skipped_invalid": 0,
             "skipped_cap": True,
+            "pruned_contracts": pruned,
             "total_entries": total_entries,
         }
 
@@ -140,6 +163,7 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
                     schema.wallet_labels.c.chain == chain,
                     func.lower(schema.wallet_labels.c.address) == ref.lower(),
                     schema.wallet_labels.c.label == "smart_contract",
+                    schema.wallet_labels.c.value.is_(True),
                 ).limit(1)
             ).first()
         if is_contract is not None:
@@ -164,6 +188,7 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
         "skipped_existing": skipped_existing,
         "skipped_invalid": skipped_invalid,
         "skipped_cap": False,
+        "pruned_contracts": pruned,
         "total_entries": total_entries,
     }
 

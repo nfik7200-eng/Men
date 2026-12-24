@@ -516,7 +516,10 @@ class FreeDataStore:
                     ) t ON LOWER(t.addr) = LOWER(w.address)
                     WHERE w.chain = :chain
                       AND s.id IS NULL
-                    ORDER BY COALESCE(t.tx_n, 0) DESC, w.last_observed_at DESC
+                    ORDER BY EXISTS (
+                      SELECT 1 FROM watchlist_entries we
+                      WHERE we.chain = w.chain AND LOWER(we.address) = LOWER(w.address)
+                    ) DESC, COALESCE(t.tx_n, 0) DESC, w.last_observed_at DESC
                     LIMIT :lim
                     """
                 ),

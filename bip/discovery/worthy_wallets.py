@@ -523,6 +523,8 @@ def _collect_candidates_from_repo(
             select(wl.c.chain, wl.c.address, wl.c.label).where(
                 wl.c.chain.in_(chains_filter),
                 wl.c.label == "smart_contract",
+                # value False is a confirmed EOA (negative example), not a contract
+                wl.c.value.is_(True),
             )
         ).all():
             contract_keys.add((str(r.chain).lower(), str(r.address).lower()))
