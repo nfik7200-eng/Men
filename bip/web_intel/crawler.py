@@ -1,0 +1,320 @@
+"""Crawler dispatcher supporting Scrapy (primary), compliant HTTP fallback, and optional Playwright."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin
+from urllib.request import Request, urlopen
+
+from bip.config.settings import WebIntelSettings
+from bip.web_intel.compliance import (
+    DomainRateLimiter,
+    RobotsCache,
+    canonicalize_url,
+    url_matches_rules,
+    validate_scrape_url,
+)
+from bip.web_intel.extractors import extract_html, parse_feed, parse_sitemap
+from bip.web_intel.renderer import render_with_playwright
+
+
+@dataclass(slots=True)
+class CrawlExecutionResult:
+    engine_used: str
+    items: list[dict[str, Any]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _fetch_http_once(
+    url: str,
+    *,
+    user_agent: str,
+    timeout_s: float,
+    max_bytes: int,
+) -> tuple[int | None, str | None, dict[str, str], str, str | None]:
+    req = Request(
+        url,
+        headers={"User-Agent": user_agent, "Accept": "text/html,application/xml;q=0.9,*/*;q=0.8"},
+    )
+    try:
+        with urlopen(req, timeout=timeout_s) as resp:  # noqa: S310 - validated before fetch
+            status = int(getattr(resp, "status", 200))
+            ctype = resp.headers.get("Content-Type", "")
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            body = resp.read(max_bytes).decode("utf-8", errors="replace")
+            return status, ctype, headers, body, None
+    except HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read(min(max_bytes, 65_536)).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        return int(exc.code), headers.get("content-type"), headers, body, f"http_{exc.code}"
+    except URLError as exc:
+        return None, None, {}, "", f"url_error:{exc.reason}"
+    except Exception as exc:
+        return None, None, {}, "", f"fetch_error:{type(exc).__name__}"
+
+
+def run_http_crawl(
+    source: dict[str, Any],
+    settings: WebIntelSettings,
+    *,
+    allow_private_hosts: bool = False,
+    use_playwright: bool = False,
+) -> CrawlExecutionResult:
+    """Built-in compliant HTTP crawler (also used as graceful fallback for optional Playwright)."""
+    user_agent = settings.user_agent
+    robots = RobotsCache(user_agent=user_agent, timeout_s=min(settings.request_timeout_s, 10.0))
+    limiter = DomainRateLimiter()
+    respect_robots = bool(source.get("respect_robots_txt", True))
+    rate_limit_rps = float(source.get("rate_limit_rps", settings.default_rate_limit_rps))
+    max_depth = int(source.get("max_depth", settings.default_max_depth))
+    budget = int(source.get("request_budget", settings.default_request_budget))
+    allowed_domains = list(source.get("allowed_domains") or [])
+    allow_patterns = list(source.get("allow_patterns") or [])
+    deny_patterns = list(source.get("deny_patterns") or [])
+
+    notes: list[str] = []
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    queue: deque[tuple[str, int, str, dict[str, Any] | None]] = deque()
+
+    def _enqueue(url: str, depth: int, kind: str, feed_meta: dict[str, Any] | None = None) -> None:
+        try:
+            clean = validate_scrape_url(url, allow_private_hosts=allow_private_hosts)
+        except Exception:
+            return
+        canon = canonicalize_url(clean)
+        if canon in seen:
+            return
+        if not url_matches_rules(
+            clean,
+            allowed_domains=allowed_domains,
+            allow_patterns=allow_patterns,
+            deny_patterns=deny_patterns,
+        ):
+            return
+        seen.add(canon)
+        queue.append((clean, depth, kind, feed_meta))
+
+    # 1. Sitemaps
+    for sm_url in source.get("sitemap_urls") or []:
+        try:
+            clean_sm = validate_scrape_url(sm_url, allow_private_hosts=allow_private_hosts)
+        except Exception:
+            continue
+        if respect_robots and not robots.is_allowed(clean_sm):
+            continue
+        limiter.wait(clean_sm, rate_limit_rps, robots.crawl_delay(clean_sm))
+        status, _, _, body, _ = _fetch_http_once(
+            clean_sm,
+            user_agent=user_agent,
+            timeout_s=settings.request_timeout_s,
+            max_bytes=settings.max_response_bytes,
+        )
+        if status == 200 and body:
+            page_urls, _ = parse_sitemap(body)
+            for u in page_urls:
+                _enqueue(u, 0, "sitemap_page")
+
+    # 2. RSS/Atom feeds
+    for feed_url in source.get("feed_urls") or []:
+        try:
+            clean_feed = validate_scrape_url(feed_url, allow_private_hosts=allow_private_hosts)
+        except Exception:
+            continue
+        if respect_robots and not robots.is_allowed(clean_feed):
+            continue
+        limiter.wait(clean_feed, rate_limit_rps, robots.crawl_delay(clean_feed))
+        status, _, _, body, _ = _fetch_http_once(
+            clean_feed,
+            user_agent=user_agent,
+            timeout_s=settings.request_timeout_s,
+            max_bytes=settings.max_response_bytes,
+        )
+        if status == 200 and body:
+            for fitem in parse_feed(body):
+                if fitem.get("url"):
+                    _enqueue(str(fitem["url"]), 0, "feed_item", fitem)
+
+    # 3. Seed URLs
+    for seed in source.get("seed_urls") or []:
+        _enqueue(seed, 0, "page")
+
+    fetched_count = 0
+    pw_fallback_recorded = False
+    while queue and fetched_count < budget:
+        url, depth, kind, feed_meta = queue.popleft()
+        if respect_robots and not robots.is_allowed(url):
+            items.append(
+                {
+                    "url": url,
+                    "canonical_url": canonicalize_url(url),
+                    "http_status": None,
+                    "content_type": None,
+                    "headers": {},
+                    "body": "",
+                    "fetched_at": datetime.now(UTC).isoformat(),
+                    "depth": depth,
+                    "source_kind": kind,
+                    "access_override": "robots_disallowed",
+                    "error": "disallowed_by_robots_txt",
+                }
+            )
+            continue
+
+        limiter.wait(url, rate_limit_rps, robots.crawl_delay(url))
+        fetched_count += 1
+
+        status: int | None = None
+        ctype: str | None = None
+        headers: dict[str, str] = {}
+        body = ""
+        err: str | None = None
+
+        if use_playwright:
+            rr = render_with_playwright(
+                url,
+                playwright_enabled=settings.playwright_enabled,
+                user_agent=user_agent,
+                timeout_s=settings.request_timeout_s,
+            )
+            if rr.ok:
+                status = rr.http_status
+                ctype = rr.content_type
+                body = rr.html
+                url = rr.final_url or url
+            else:
+                if not pw_fallback_recorded and rr.fallback_reason:
+                    notes.append(f"playwright_fallback:{rr.fallback_reason}")
+                    pw_fallback_recorded = True
+                status, ctype, headers, body, err = _fetch_http_once(
+                    url,
+                    user_agent=user_agent,
+                    timeout_s=settings.request_timeout_s,
+                    max_bytes=settings.max_response_bytes,
+                )
+        else:
+            status, ctype, headers, body, err = _fetch_http_once(
+                url,
+                user_agent=user_agent,
+                timeout_s=settings.request_timeout_s,
+                max_bytes=settings.max_response_bytes,
+            )
+
+        items.append(
+            {
+                "url": url,
+                "canonical_url": canonicalize_url(url),
+                "http_status": status,
+                "content_type": ctype,
+                "headers": headers,
+                "body": body,
+                "fetched_at": datetime.now(UTC).isoformat(),
+                "depth": depth,
+                "source_kind": kind,
+                "feed_meta": feed_meta,
+                "error": err,
+            }
+        )
+
+        if status == 200 and ctype and "html" in ctype.lower() and depth < max_depth:
+            doc = extract_html(body, url)
+            for link in doc.links:
+                next_url = urljoin(url, link["url"])
+                _enqueue(next_url, depth + 1, "page")
+
+    engine_name = "playwright" if (use_playwright and not pw_fallback_recorded) else "http"
+    return CrawlExecutionResult(engine_used=engine_name, items=items, notes=notes)
+
+
+def run_scrapy_crawl(
+    source: dict[str, Any],
+    settings: WebIntelSettings,
+    *,
+    allow_private_hosts: bool = False,
+) -> CrawlExecutionResult:
+    """Run the primary Scrapy spider in an isolated subprocess."""
+    # Validate all configured URLs before launching Scrapy
+    for key in ("seed_urls", "feed_urls", "sitemap_urls"):
+        for u in source.get(key) or []:
+            validate_scrape_url(u, allow_private_hosts=allow_private_hosts)
+
+    cfg = {
+        "seed_urls": list(source.get("seed_urls") or []),
+        "feed_urls": list(source.get("feed_urls") or []),
+        "sitemap_urls": list(source.get("sitemap_urls") or []),
+        "allowed_domains": list(source.get("allowed_domains") or []),
+        "allow_patterns": list(source.get("allow_patterns") or []),
+        "deny_patterns": list(source.get("deny_patterns") or []),
+        "respect_robots_txt": bool(source.get("respect_robots_txt", True)),
+        "rate_limit_rps": float(source.get("rate_limit_rps", settings.default_rate_limit_rps)),
+        "max_depth": int(source.get("max_depth", settings.default_max_depth)),
+        "request_budget": int(source.get("request_budget", settings.default_request_budget)),
+        "user_agent": settings.user_agent,
+        "timeout_s": settings.request_timeout_s,
+        "max_response_bytes": settings.max_response_bytes,
+        "fast_local_test": allow_private_hosts,
+    }
+
+    with tempfile.TemporaryDirectory(prefix="bip_scrapy_") as tmpdir:
+        cfg_path = Path(tmpdir) / "config.json"
+        out_path = Path(tmpdir) / "out.jsonl"
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+        timeout_s = max(45.0, float(cfg["request_budget"]) * 4.0)
+        proc = subprocess.run(  # noqa: S603
+            [sys.executable, "-m", "bip.web_intel.scrapy_runner", str(cfg_path), str(out_path)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        items: list[dict[str, Any]] = []
+        if out_path.exists():
+            for line in out_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line:
+                    items.append(json.loads(line))
+        notes: list[str] = []
+        if proc.returncode != 0:
+            err_tail = (proc.stderr or "").strip()[-400:]
+            notes.append(f"scrapy_exit_{proc.returncode}:{err_tail}")
+        return CrawlExecutionResult(engine_used="scrapy", items=items, notes=notes)
+
+
+def execute_crawl(
+    source: dict[str, Any],
+    settings: WebIntelSettings,
+    *,
+    engine_override: str | None = None,
+    allow_private_hosts: bool = False,
+) -> CrawlExecutionResult:
+    """Execute a crawl using Scrapy (primary), HTTP fallback, or optional Playwright."""
+    engine = engine_override or str(source.get("render_mode") or settings.default_engine)
+    if engine == "playwright":
+        return run_http_crawl(
+            source,
+            settings,
+            allow_private_hosts=allow_private_hosts,
+            use_playwright=True,
+        )
+    if engine == "http":
+        return run_http_crawl(
+            source,
+            settings,
+            allow_private_hosts=allow_private_hosts,
+            use_playwright=False,
+        )
+    return run_scrapy_crawl(source, settings, allow_private_hosts=allow_private_hosts)

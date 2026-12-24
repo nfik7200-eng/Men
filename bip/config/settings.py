@@ -333,6 +333,10 @@ class WorkersSettings(BaseModel):
     """Periodically fetch and persist zero-key non-RPC wallet, pool, and market intel for ML."""
     free_data_enrichment_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 60
     free_data_enrichment_wallets_per_run: Annotated[int, Field(ge=5, le=200)] = 25
+    web_intel_enabled: bool = False
+    """Periodically crawl enabled Web Intelligence sources (robots.txt + rate-limited). CONTACTS EXTERNAL SITES."""
+    web_intel_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 180
+    web_intel_sources_per_run: Annotated[int, Field(ge=1, le=25)] = 5
     catalyst_brief_interval_minutes: Annotated[int, Field(ge=15, le=1440)] = 120
     freshness_stale_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
     freshness_alert_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6
@@ -714,6 +718,31 @@ class WebSettings(BaseModel):
         return value
 
 
+
+class WebIntelSettings(BaseModel):
+    """Web Intelligence Scraper subsystem (``BIP_WEB_INTEL__*``).
+
+    Separate from blockchain RPC ingestion. Enforces robots.txt, per-domain rate limits,
+    depth limits, and request budgets. Playwright rendering is strictly opt-in.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = True
+    default_engine: Literal["scrapy", "http", "playwright"] = "scrapy"
+    playwright_enabled: bool = False
+    """Optional JS browser rendering via Playwright. Off by default; degrades gracefully if not installed."""
+    user_agent: str = "BIP-WebIntel/1.0 (+https://bip.local/web-intel; research; robots-compliant)"
+    default_rate_limit_rps: Annotated[float, Field(gt=0, le=5.0)] = 0.5
+    default_max_depth: Annotated[int, Field(ge=0, le=5)] = 2
+    default_request_budget: Annotated[int, Field(ge=1, le=200)] = 25
+    max_raw_evidence_bytes: Annotated[int, Field(ge=1024, le=262_144)] = 32_768
+    max_response_bytes: Annotated[int, Field(ge=10_000, le=10_000_000)] = 2_000_000
+    request_timeout_s: Annotated[float, Field(gt=0, le=60)] = 15.0
+    ai_enrichment_enabled: bool = True
+    ai_timeout_s: Annotated[float, Field(gt=0, le=60)] = 20.0
+
+
 class SourcesSettings(BaseModel):
     """Keyed REST integrations (``BIP_SOURCES__*``): CoinGecko, Etherscan V2, Dune.
 
@@ -849,6 +878,7 @@ class Settings(BaseSettings):
     ai: AISettings = AISettings()
     alerts: AlertSettings = AlertSettings()
     web: WebSettings = WebSettings()
+    web_intel: WebIntelSettings = WebIntelSettings()
     sources: SourcesSettings = SourcesSettings()
 
     postgres_dsn: SecretStr | None = None

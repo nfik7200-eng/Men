@@ -1,0 +1,874 @@
+"""WebIntelService: end-to-end orchestration for BIP's Web Intelligence Scraper subsystem."""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import Engine, and_, desc, insert, select, text, update
+
+from bip.config.settings import Environment, Settings
+from bip.db import schema
+from bip.db.repository import Repository
+from bip.research.llm import LLMProvider
+from bip.web_intel.ai_enricher import enrich_document
+from bip.web_intel.compliance import (
+    canonicalize_url,
+    detect_access_restriction,
+    validate_scrape_url,
+)
+from bip.web_intel.correlator import correlate_entity
+from bip.web_intel.crawler import execute_crawl
+from bip.web_intel.extractors import extract_crypto_entities, extract_html
+from bip.web_intel.registry import seed_default_sources, serialize_source_row
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", errors="ignore")).hexdigest()
+
+
+def _diff_summary(old_text: str, new_text: str) -> str:
+    old_lines = [ln.strip() for ln in (old_text or "").splitlines() if ln.strip()]
+    new_lines = [ln.strip() for ln in (new_text or "").splitlines() if ln.strip()]
+    if not old_lines and not new_lines:
+        return "content metadata updated"
+    diff = list(difflib.unified_diff(old_lines, new_lines, lineterm="", n=1))
+    added = sum(1 for ln in diff if ln.startswith("+") and not ln.startswith("+++"))
+    removed = sum(1 for ln in diff if ln.startswith("-") and not ln.startswith("---"))
+    preview = " | ".join(ln for ln in diff[2:8] if ln.startswith(("+", "-")))[:400]
+    return (
+        f"+{added}/-{removed} lines; {preview}" if preview else f"+{added}/-{removed} lines changed"
+    )
+
+
+class WebIntelService:
+    """Manages source registry, bounded crawling, deduplication, change tracking,
+    entity extraction, correlation, AI summarization, and searchable historical records."""
+
+    def __init__(
+        self,
+        repo: Repository,
+        settings: Settings,
+        *,
+        llm_provider: LLMProvider | None = None,
+        allow_private_hosts: bool | None = None,
+    ) -> None:
+        self._repo = repo
+        self._engine: Engine = repo.engine
+        self._settings = settings
+        self._wi = settings.web_intel
+        self._llm = llm_provider
+        self._allow_private = (
+            allow_private_hosts
+            if allow_private_hosts is not None
+            else (settings.env == Environment.TEST)
+        )
+
+    # ------------------------------------------------------------- source registry
+
+    def seed_defaults(self) -> int:
+        return seed_default_sources(self._engine)
+
+    def list_sources(self, *, enabled_only: bool = False) -> list[dict[str, Any]]:
+        self.seed_defaults()
+        stmt = select(schema.web_intel_sources).order_by(schema.web_intel_sources.c.source_key)
+        if enabled_only:
+            stmt = stmt.where(schema.web_intel_sources.c.enabled.is_(True))
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [serialize_source_row(r) for r in rows]
+
+    def get_source(self, source_key: str) -> dict[str, Any] | None:
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                select(schema.web_intel_sources).where(
+                    schema.web_intel_sources.c.source_key == source_key
+                )
+            ).first()
+        return serialize_source_row(row) if row is not None else None
+
+    def upsert_source(self, payload: dict[str, Any]) -> dict[str, Any]:
+        validate_scrape_url(str(payload["base_url"]), allow_private_hosts=self._allow_private)
+        for url_field in ("seed_urls", "feed_urls", "sitemap_urls"):
+            for u in payload.get(url_field) or []:
+                validate_scrape_url(str(u), allow_private_hosts=self._allow_private)
+
+        now = datetime.now(UTC)
+        source_key = str(payload["source_key"]).strip()
+        values = {
+            "name": str(payload["name"]).strip(),
+            "category": str(payload.get("category", "general")),
+            "base_url": str(payload["base_url"]).strip(),
+            "seed_urls_json": json.dumps(list(payload.get("seed_urls") or [])),
+            "feed_urls_json": json.dumps(list(payload.get("feed_urls") or [])),
+            "sitemap_urls_json": json.dumps(list(payload.get("sitemap_urls") or [])),
+            "allowed_domains_json": json.dumps(list(payload.get("allowed_domains") or [])),
+            "allow_patterns_json": json.dumps(list(payload.get("allow_patterns") or [])),
+            "deny_patterns_json": json.dumps(list(payload.get("deny_patterns") or [])),
+            "selectors_json": json.dumps(dict(payload.get("selectors") or {})),
+            "render_mode": str(payload.get("render_mode", self._wi.default_engine)),
+            "respect_robots_txt": bool(payload.get("respect_robots_txt", True)),
+            "rate_limit_rps": float(payload.get("rate_limit_rps", self._wi.default_rate_limit_rps)),
+            "max_depth": int(payload.get("max_depth", self._wi.default_max_depth)),
+            "request_budget": int(payload.get("request_budget", self._wi.default_request_budget)),
+            "schedule_minutes": int(payload.get("schedule_minutes", 360)),
+            "enabled": bool(payload.get("enabled", False)),
+            "updated_at": now,
+        }
+        with self._engine.begin() as conn:
+            existing = conn.execute(
+                select(schema.web_intel_sources.c.id).where(
+                    schema.web_intel_sources.c.source_key == source_key
+                )
+            ).first()
+            if existing is None:
+                conn.execute(
+                    insert(schema.web_intel_sources).values(
+                        source_key=source_key,
+                        last_crawled_at=None,
+                        created_at=now,
+                        **values,
+                    )
+                )
+            else:
+                conn.execute(
+                    update(schema.web_intel_sources)
+                    .where(schema.web_intel_sources.c.id == existing.id)
+                    .values(**values)
+                )
+        res = self.get_source(source_key)
+        assert res is not None  # noqa: S101
+        return res
+
+    def patch_source(self, source_key: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_source(source_key)
+        if existing is None:
+            return None
+        merged = dict(existing)
+        for k, v in patch.items():
+            if v is not None:
+                merged[k] = v
+        return self.upsert_source(merged)
+
+    # ------------------------------------------------------------- crawling & ingestion
+
+    def _sync_fts(
+        self,
+        conn: Any,
+        *,
+        document_id: int,
+        title: str | None,
+        description: str | None,
+        text_content: str,
+        ai_summary: str | None,
+    ) -> None:
+        try:
+            conn.execute(
+                text("DELETE FROM web_intel_documents_fts WHERE document_id = :doc_id"),
+                {"doc_id": document_id},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO web_intel_documents_fts(document_id, title, description, text_content, ai_summary) "
+                    "VALUES (:doc_id, :title, :description, :text_content, :ai_summary)"
+                ),
+                {
+                    "doc_id": document_id,
+                    "title": title or "",
+                    "description": description or "",
+                    "text_content": (text_content or "")[:20_000],
+                    "ai_summary": ai_summary or "",
+                },
+            )
+        except Exception:
+            pass
+
+    def crawl_source(
+        self,
+        source_key: str,
+        *,
+        engine_override: str | None = None,
+        request_budget_override: int | None = None,
+    ) -> dict[str, Any]:
+        source = self.get_source(source_key)
+        if source is None:
+            raise KeyError(f"unknown web_intel source: {source_key}")
+
+        crawl_cfg = dict(source)
+        if request_budget_override is not None:
+            crawl_cfg["request_budget"] = max(1, min(int(request_budget_override), 200))
+
+        requested_engine = engine_override or str(crawl_cfg["render_mode"])
+        started_at = datetime.now(UTC)
+
+        with self._engine.begin() as conn:
+            run_id = int(
+                conn.execute(
+                    insert(schema.web_intel_crawl_runs)
+                    .values(
+                        source_id=int(source["id"]),
+                        engine=requested_engine,
+                        status="running",
+                        pages_fetched=0,
+                        pages_unchanged=0,
+                        pages_changed=0,
+                        pages_blocked=0,
+                        entities_extracted=0,
+                        error_summary=None,
+                        started_at=started_at,
+                        finished_at=None,
+                    )
+                    .returning(schema.web_intel_crawl_runs.c.id)
+                ).scalar_one()
+            )
+
+        pages_fetched = 0
+        pages_unchanged = 0
+        pages_changed = 0
+        pages_blocked = 0
+        entities_extracted = 0
+        notes: list[str] = []
+
+        try:
+            exec_res = execute_crawl(
+                crawl_cfg,
+                self._wi,
+                engine_override=requested_engine,
+                allow_private_hosts=self._allow_private,
+            )
+            notes.extend(exec_res.notes)
+            engine_used = exec_res.engine_used
+
+            for item in exec_res.items:
+                raw_url = str(item.get("url") or "").strip()
+                if not raw_url:
+                    continue
+                canon = canonicalize_url(str(item.get("canonical_url") or raw_url))
+                http_status = item.get("http_status")
+                ctype = item.get("content_type")
+                body = str(item.get("body") or "")
+                headers = item.get("headers") or {}
+                access_override = item.get("access_override")
+
+                if access_override:
+                    access_status = str(access_override)
+                    access_reason = str(item.get("error") or access_override)
+                else:
+                    chk = detect_access_restriction(http_status, headers, body)
+                    access_status = chk.access_status
+                    access_reason = chk.reason
+
+                now = datetime.now(UTC)
+                raw_excerpt = body[: self._wi.max_raw_evidence_bytes]
+
+                if access_status != "ok":
+                    pages_blocked += 1
+                    with self._engine.begin() as conn:
+                        existing = conn.execute(
+                            select(schema.web_intel_documents.c.id).where(
+                                schema.web_intel_documents.c.canonical_url == canon
+                            )
+                        ).first()
+                        doc_vals = {
+                            "source_id": int(source["id"]),
+                            "url": raw_url,
+                            "content_type": ctype,
+                            "http_status": http_status,
+                            "access_status": access_status,
+                            "title": f"[{access_status}] {raw_url}",
+                            "description": access_reason,
+                            "text_content": "",
+                            "metadata_json": json.dumps({"access_reason": access_reason}),
+                            "links_json": "[]",
+                            "tables_json": "[]",
+                            "raw_evidence_excerpt": raw_excerpt[:4096],
+                            "content_hash": _sha256_text(
+                                f"{access_status}:{http_status}:{raw_url}"
+                            ),
+                            "last_fetched_at": now,
+                        }
+                        if existing is None:
+                            conn.execute(
+                                insert(schema.web_intel_documents).values(
+                                    canonical_url=canon,
+                                    author=None,
+                                    published_at=None,
+                                    version_count=1,
+                                    ai_summary=None,
+                                    ai_provider=None,
+                                    first_seen_at=now,
+                                    last_changed_at=now,
+                                    **doc_vals,
+                                )
+                            )
+                        else:
+                            conn.execute(
+                                update(schema.web_intel_documents)
+                                .where(schema.web_intel_documents.c.id == existing.id)
+                                .values(**doc_vals)
+                            )
+                    continue
+
+                pages_fetched += 1
+                extracted = extract_html(body, raw_url, selectors=source.get("selectors") or {})
+                feed_meta = item.get("feed_meta") or {}
+                title = extracted.title or feed_meta.get("title")
+                description = extracted.description or feed_meta.get("summary")
+                author = extracted.author or feed_meta.get("author")
+                published_at = extracted.published_at or feed_meta.get("published_at")
+                text_content = extracted.text_content
+                content_hash = _sha256_text(f"{title or ''}\n{text_content}")
+
+                with self._engine.begin() as conn:
+                    existing_doc = conn.execute(
+                        select(schema.web_intel_documents).where(
+                            schema.web_intel_documents.c.canonical_url == canon
+                        )
+                    ).first()
+
+                    if existing_doc is not None and existing_doc.content_hash == content_hash:
+                        pages_unchanged += 1
+                        conn.execute(
+                            update(schema.web_intel_documents)
+                            .where(schema.web_intel_documents.c.id == existing_doc.id)
+                            .values(
+                                http_status=http_status,
+                                access_status="ok",
+                                last_fetched_at=now,
+                            )
+                        )
+                        continue
+
+                    # New document or content changed
+                    entities = extract_crypto_entities(text_content, extracted.tables)
+                    ai_res = enrich_document(
+                        title=title,
+                        text=text_content,
+                        existing_entities=entities,
+                        llm_provider=self._llm,
+                        enabled=self._wi.ai_enrichment_enabled,
+                        timeout_s=self._wi.ai_timeout_s,
+                    )
+                    # Merge any AI-extracted extra entities (still unverified)
+                    existing_keys = {(e.entity_type, e.normalized_value) for e in entities}
+                    for extra in ai_res.extra_entities:
+                        if (extra.entity_type, extra.normalized_value) not in existing_keys:
+                            entities.append(extra)
+                            existing_keys.add((extra.entity_type, extra.normalized_value))
+
+                    if existing_doc is None:
+                        version_num = 1
+                        diff_text = "initial capture"
+                        doc_id = int(
+                            conn.execute(
+                                insert(schema.web_intel_documents)
+                                .values(
+                                    source_id=int(source["id"]),
+                                    url=raw_url,
+                                    canonical_url=canon,
+                                    content_type=ctype,
+                                    http_status=http_status,
+                                    access_status="ok",
+                                    title=title,
+                                    description=description,
+                                    author=author,
+                                    published_at=published_at,
+                                    text_content=text_content,
+                                    metadata_json=json.dumps(extracted.metadata),
+                                    links_json=json.dumps(extracted.links),
+                                    tables_json=json.dumps(extracted.tables),
+                                    raw_evidence_excerpt=raw_excerpt,
+                                    content_hash=content_hash,
+                                    version_count=1,
+                                    ai_summary=ai_res.summary,
+                                    ai_provider=ai_res.provider,
+                                    first_seen_at=now,
+                                    last_fetched_at=now,
+                                    last_changed_at=now,
+                                )
+                                .returning(schema.web_intel_documents.c.id)
+                            ).scalar_one()
+                        )
+                    else:
+                        pages_changed += 1
+                        doc_id = int(existing_doc.id)
+                        version_num = int(existing_doc.version_count) + 1
+                        diff_text = _diff_summary(existing_doc.text_content, text_content)
+                        conn.execute(
+                            update(schema.web_intel_documents)
+                            .where(schema.web_intel_documents.c.id == doc_id)
+                            .values(
+                                url=raw_url,
+                                content_type=ctype,
+                                http_status=http_status,
+                                access_status="ok",
+                                title=title,
+                                description=description,
+                                author=author,
+                                published_at=published_at,
+                                text_content=text_content,
+                                metadata_json=json.dumps(extracted.metadata),
+                                links_json=json.dumps(extracted.links),
+                                tables_json=json.dumps(extracted.tables),
+                                raw_evidence_excerpt=raw_excerpt,
+                                content_hash=content_hash,
+                                version_count=version_num,
+                                ai_summary=ai_res.summary,
+                                ai_provider=ai_res.provider,
+                                last_fetched_at=now,
+                                last_changed_at=now,
+                            )
+                        )
+
+                    conn.execute(
+                        insert(schema.web_intel_document_versions).values(
+                            document_id=doc_id,
+                            crawl_run_id=run_id,
+                            version_number=version_num,
+                            content_hash=content_hash,
+                            title=title,
+                            text_excerpt=text_content[:4000],
+                            diff_summary=diff_text,
+                            captured_at=now,
+                        )
+                    )
+
+                    self._sync_fts(
+                        conn,
+                        document_id=doc_id,
+                        title=title,
+                        description=description,
+                        text_content=text_content,
+                        ai_summary=ai_res.summary,
+                    )
+
+                    # Upsert extracted entities with correlation against BIP Ethereum/Solana tables
+                    for ent in entities:
+                        corr = correlate_entity(
+                            conn,
+                            chain=ent.chain,
+                            entity_type=ent.entity_type,
+                            normalized_value=ent.normalized_value,
+                        )
+                        existing_ent = conn.execute(
+                            select(schema.web_intel_entities.c.id).where(
+                                schema.web_intel_entities.c.document_id == doc_id,
+                                schema.web_intel_entities.c.entity_type == ent.entity_type,
+                                schema.web_intel_entities.c.normalized_value
+                                == ent.normalized_value,
+                            )
+                        ).first()
+                        if existing_ent is None:
+                            conn.execute(
+                                insert(schema.web_intel_entities).values(
+                                    document_id=doc_id,
+                                    entity_type=ent.entity_type,
+                                    chain=ent.chain,
+                                    value=ent.value,
+                                    normalized_value=ent.normalized_value,
+                                    context_snippet=ent.context_snippet[:500],
+                                    extraction_method=ent.extraction_method,
+                                    confidence=float(ent.confidence),
+                                    verification_status="unverified",
+                                    correlated_wallet_id=corr.correlated_wallet_id,
+                                    correlated_entity_id=corr.correlated_entity_id,
+                                    on_watchlist=corr.on_watchlist,
+                                    corroboration_notes=corr.corroboration_notes,
+                                    created_at=now,
+                                )
+                            )
+                            entities_extracted += 1
+                        else:
+                            conn.execute(
+                                update(schema.web_intel_entities)
+                                .where(schema.web_intel_entities.c.id == existing_ent.id)
+                                .values(
+                                    correlated_wallet_id=corr.correlated_wallet_id,
+                                    correlated_entity_id=corr.correlated_entity_id,
+                                    on_watchlist=corr.on_watchlist,
+                                    corroboration_notes=corr.corroboration_notes,
+                                )
+                            )
+
+            final_status = "completed"
+            if pages_fetched == 0 and pages_blocked > 0:
+                final_status = "blocked"
+            elif pages_blocked > 0 and pages_fetched > 0:
+                final_status = "partial"
+
+            finished_at = datetime.now(UTC)
+            with self._engine.begin() as conn:
+                conn.execute(
+                    update(schema.web_intel_crawl_runs)
+                    .where(schema.web_intel_crawl_runs.c.id == run_id)
+                    .values(
+                        engine=engine_used,
+                        status=final_status,
+                        pages_fetched=pages_fetched,
+                        pages_unchanged=pages_unchanged,
+                        pages_changed=pages_changed,
+                        pages_blocked=pages_blocked,
+                        entities_extracted=entities_extracted,
+                        error_summary="; ".join(notes) if notes else None,
+                        finished_at=finished_at,
+                    )
+                )
+                conn.execute(
+                    update(schema.web_intel_sources)
+                    .where(schema.web_intel_sources.c.id == int(source["id"]))
+                    .values(last_crawled_at=finished_at, updated_at=finished_at)
+                )
+            return {
+                "run_id": run_id,
+                "source_key": source_key,
+                "engine": engine_used,
+                "status": final_status,
+                "pages_fetched": pages_fetched,
+                "pages_unchanged": pages_unchanged,
+                "pages_changed": pages_changed,
+                "pages_blocked": pages_blocked,
+                "entities_extracted": entities_extracted,
+                "notes": notes,
+                "started_at": started_at.isoformat(),
+                "finished_at": finished_at.isoformat(),
+            }
+        except Exception as exc:
+            finished_at = datetime.now(UTC)
+            with self._engine.begin() as conn:
+                conn.execute(
+                    update(schema.web_intel_crawl_runs)
+                    .where(schema.web_intel_crawl_runs.c.id == run_id)
+                    .values(
+                        status="failed",
+                        error_summary=f"{type(exc).__name__}: {exc}",
+                        finished_at=finished_at,
+                    )
+                )
+            raise
+
+    # ------------------------------------------------------------- query & search
+
+    def list_runs(self, *, source_key: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        r = schema.web_intel_crawl_runs
+        s = schema.web_intel_sources
+        stmt = (
+            select(r, s.c.source_key)
+            .join(s, r.c.source_id == s.c.id)
+            .order_by(desc(r.c.started_at))
+            .limit(limit)
+        )
+        if source_key:
+            stmt = stmt.where(s.c.source_key == source_key)
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [
+            {
+                "id": row.id,
+                "source_key": row.source_key,
+                "engine": row.engine,
+                "status": row.status,
+                "pages_fetched": row.pages_fetched,
+                "pages_unchanged": row.pages_unchanged,
+                "pages_changed": row.pages_changed,
+                "pages_blocked": row.pages_blocked,
+                "entities_extracted": row.entities_extracted,
+                "error_summary": row.error_summary,
+                "started_at": row.started_at.isoformat() if row.started_at else None,
+                "finished_at": row.finished_at.isoformat() if row.finished_at else None,
+            }
+            for row in rows
+        ]
+
+    def search_documents(
+        self,
+        *,
+        q: str | None = None,
+        source_key: str | None = None,
+        category: str | None = None,
+        access_status: str | None = None,
+        entity_value: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        d = schema.web_intel_documents
+        s = schema.web_intel_sources
+        e = schema.web_intel_entities
+
+        fts_ids: list[int] | None = None
+        if q and q.strip():
+            with self._engine.connect() as conn:
+                try:
+                    safe_q = " ".join(tok for tok in q.strip().replace('"', "").split() if tok)
+                    rows_fts = (
+                        conn.execute(
+                            text(
+                                "SELECT document_id FROM web_intel_documents_fts "
+                                "WHERE web_intel_documents_fts MATCH :query LIMIT :lim"
+                            ),
+                            {"query": safe_q, "lim": limit * 4},
+                        )
+                        .scalars()
+                        .all()
+                    )
+                    fts_ids = [int(i) for i in rows_fts]
+                except Exception:
+                    fts_ids = None
+
+        stmt = select(d, s.c.source_key, s.c.category).join(s, d.c.source_id == s.c.id)
+        conditions = []
+        if source_key:
+            conditions.append(s.c.source_key == source_key)
+        if category:
+            conditions.append(s.c.category == category)
+        if access_status:
+            conditions.append(d.c.access_status == access_status)
+        if entity_value:
+            ev = entity_value.strip()
+            sub = select(e.c.document_id).where(e.c.normalized_value.in_([ev, ev.lower()]))
+            conditions.append(d.c.id.in_(sub))
+        if q and q.strip():
+            if fts_ids is not None:
+                if not fts_ids:
+                    return []
+                conditions.append(d.c.id.in_(fts_ids))
+            else:
+                pat = f"%{q.strip()}%"
+                conditions.append(
+                    d.c.title.ilike(pat) | d.c.text_content.ilike(pat) | d.c.ai_summary.ilike(pat)
+                )
+        if conditions:
+            stmt = stmt.where(and_(*conditions))
+        stmt = stmt.order_by(desc(d.c.last_fetched_at)).limit(limit)
+
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [
+            {
+                "id": row.id,
+                "source_key": row.source_key,
+                "category": row.category,
+                "url": row.url,
+                "canonical_url": row.canonical_url,
+                "http_status": row.http_status,
+                "access_status": row.access_status,
+                "title": row.title,
+                "description": row.description,
+                "author": row.author,
+                "published_at": row.published_at,
+                "content_hash": row.content_hash,
+                "version_count": row.version_count,
+                "ai_summary": row.ai_summary,
+                "ai_provider": row.ai_provider,
+                "first_seen_at": row.first_seen_at.isoformat() if row.first_seen_at else None,
+                "last_fetched_at": row.last_fetched_at.isoformat() if row.last_fetched_at else None,
+                "last_changed_at": row.last_changed_at.isoformat() if row.last_changed_at else None,
+            }
+            for row in rows
+        ]
+
+    def get_document(self, document_id: int) -> dict[str, Any] | None:
+        d = schema.web_intel_documents
+        s = schema.web_intel_sources
+        v = schema.web_intel_document_versions
+        e = schema.web_intel_entities
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                select(d, s.c.source_key, s.c.category)
+                .join(s, d.c.source_id == s.c.id)
+                .where(d.c.id == document_id)
+            ).first()
+            if row is None:
+                return None
+            versions = conn.execute(
+                select(v).where(v.c.document_id == document_id).order_by(desc(v.c.version_number))
+            ).all()
+            entities = conn.execute(
+                select(e).where(e.c.document_id == document_id).order_by(e.c.entity_type, e.c.value)
+            ).all()
+        return {
+            "id": row.id,
+            "source_key": row.source_key,
+            "category": row.category,
+            "url": row.url,
+            "canonical_url": row.canonical_url,
+            "content_type": row.content_type,
+            "http_status": row.http_status,
+            "access_status": row.access_status,
+            "title": row.title,
+            "description": row.description,
+            "author": row.author,
+            "published_at": row.published_at,
+            "text_content": row.text_content,
+            "metadata": json.loads(row.metadata_json),
+            "links": json.loads(row.links_json),
+            "tables": json.loads(row.tables_json),
+            "raw_evidence_excerpt": row.raw_evidence_excerpt,
+            "content_hash": row.content_hash,
+            "version_count": row.version_count,
+            "ai_summary": row.ai_summary,
+            "ai_provider": row.ai_provider,
+            "first_seen_at": row.first_seen_at.isoformat() if row.first_seen_at else None,
+            "last_fetched_at": row.last_fetched_at.isoformat() if row.last_fetched_at else None,
+            "last_changed_at": row.last_changed_at.isoformat() if row.last_changed_at else None,
+            "versions": [
+                {
+                    "id": vr.id,
+                    "version_number": vr.version_number,
+                    "content_hash": vr.content_hash,
+                    "title": vr.title,
+                    "diff_summary": vr.diff_summary,
+                    "captured_at": vr.captured_at.isoformat() if vr.captured_at else None,
+                }
+                for vr in versions
+            ],
+            "entities": [
+                {
+                    "id": er.id,
+                    "entity_type": er.entity_type,
+                    "chain": er.chain,
+                    "value": er.value,
+                    "normalized_value": er.normalized_value,
+                    "context_snippet": er.context_snippet,
+                    "extraction_method": er.extraction_method,
+                    "confidence": float(er.confidence),
+                    "verification_status": er.verification_status,
+                    "correlated_wallet_id": er.correlated_wallet_id,
+                    "correlated_entity_id": er.correlated_entity_id,
+                    "on_watchlist": bool(er.on_watchlist),
+                    "corroboration_notes": er.corroboration_notes,
+                }
+                for er in entities
+            ],
+        }
+
+    def list_entities(
+        self,
+        *,
+        chain: str | None = None,
+        entity_type: str | None = None,
+        verification_status: str | None = None,
+        on_watchlist: bool | None = None,
+        correlated_only: bool = False,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        e = schema.web_intel_entities
+        d = schema.web_intel_documents
+        stmt = (
+            select(e, d.c.url, d.c.title)
+            .join(d, e.c.document_id == d.c.id)
+            .order_by(desc(e.c.created_at))
+            .limit(limit)
+        )
+        if chain:
+            stmt = stmt.where(e.c.chain == chain)
+        if entity_type:
+            stmt = stmt.where(e.c.entity_type == entity_type)
+        if verification_status:
+            stmt = stmt.where(e.c.verification_status == verification_status)
+        if on_watchlist is not None:
+            stmt = stmt.where(e.c.on_watchlist.is_(on_watchlist))
+        if correlated_only:
+            stmt = stmt.where(
+                e.c.correlated_wallet_id.is_not(None) | e.c.correlated_entity_id.is_not(None)
+            )
+        with self._engine.connect() as conn:
+            rows = conn.execute(stmt).all()
+        return [
+            {
+                "id": r.id,
+                "document_id": r.document_id,
+                "document_url": r.url,
+                "document_title": r.title,
+                "entity_type": r.entity_type,
+                "chain": r.chain,
+                "value": r.value,
+                "normalized_value": r.normalized_value,
+                "context_snippet": r.context_snippet,
+                "extraction_method": r.extraction_method,
+                "confidence": float(r.confidence),
+                "verification_status": r.verification_status,
+                "correlated_wallet_id": r.correlated_wallet_id,
+                "correlated_entity_id": r.correlated_entity_id,
+                "on_watchlist": bool(r.on_watchlist),
+                "corroboration_notes": r.corroboration_notes,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+
+    def correlate_address(self, chain: str, address: str) -> dict[str, Any]:
+        norm = address.strip().lower() if chain == "ethereum" else address.strip()
+        e = schema.web_intel_entities
+        d = schema.web_intel_documents
+        s = schema.web_intel_sources
+        with self._engine.connect() as conn:
+            corr = correlate_entity(
+                conn,
+                chain=chain,
+                entity_type="eth_address" if chain == "ethereum" else "sol_address",
+                normalized_value=norm,
+            )
+            mentions = conn.execute(
+                select(
+                    e,
+                    d.c.url,
+                    d.c.title,
+                    d.c.ai_summary,
+                    d.c.last_fetched_at,
+                    s.c.source_key,
+                    s.c.category,
+                )
+                .join(d, e.c.document_id == d.c.id)
+                .join(s, d.c.source_id == s.c.id)
+                .where(e.c.chain == chain, e.c.normalized_value == norm)
+                .order_by(desc(d.c.last_fetched_at))
+                .limit(50)
+            ).all()
+        return {
+            "chain": chain,
+            "address": address,
+            "normalized_address": norm,
+            "verification_policy": "All web intelligence mentions remain unverified until independently corroborated on-chain.",
+            "bip_correlation": {
+                "correlated_wallet_id": corr.correlated_wallet_id,
+                "correlated_entity_id": corr.correlated_entity_id,
+                "on_watchlist": corr.on_watchlist,
+                "corroboration_notes": corr.corroboration_notes,
+            },
+            "mention_count": len(mentions),
+            "mentions": [
+                {
+                    "entity_id": m.id,
+                    "document_id": m.document_id,
+                    "source_key": m.source_key,
+                    "category": m.category,
+                    "url": m.url,
+                    "title": m.title,
+                    "entity_type": m.entity_type,
+                    "verification_status": m.verification_status,
+                    "confidence": float(m.confidence),
+                    "context_snippet": m.context_snippet,
+                    "ai_summary": m.ai_summary,
+                    "last_fetched_at": m.last_fetched_at.isoformat() if m.last_fetched_at else None,
+                }
+                for m in mentions
+            ],
+        }
+
+    def crawl_due_sources(self, *, max_sources: int = 5) -> dict[str, Any]:
+        """Scheduled background job entry point: crawl enabled sources whose schedule is due."""
+        now = datetime.now(UTC)
+        sources = self.list_sources(enabled_only=True)
+        ran: list[dict[str, Any]] = []
+        for src in sources:
+            if len(ran) >= max_sources:
+                break
+            last = src.get("last_crawled_at")
+            if last:
+                last_dt = datetime.fromisoformat(last)
+                if now - last_dt < timedelta(minutes=int(src["schedule_minutes"])):
+                    continue
+            ran.append(self.crawl_source(src["source_key"]))
+        return {"sources_crawled": len(ran), "runs": ran}

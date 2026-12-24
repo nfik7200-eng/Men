@@ -149,6 +149,16 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Local files only.",
             )
         )
+    if w.web_intel_enabled:
+        jobs.append(
+            Job(
+                "web_intel_crawl",
+                timedelta(minutes=w.web_intel_interval_minutes),
+                lambda: _web_intel_crawl(ctx),
+                "Crawl due Web Intelligence sources (robots.txt + rate-limited, separate from RPC). CONTACTS EXTERNAL SITES.",
+                contacts_providers=True,
+            )
+        )
     if w.web_feeds_enabled and ctx.settings.web.feeds:
         jobs.append(
             Job(
@@ -697,3 +707,12 @@ def _free_data_enrichment(ctx: AppContext) -> str:
         f"wallets_enriched={wal['enriched']} (contracts={wal['contracts_found']}, eoas={wal['eoas_found']}), "
         f"high_vol_traced={traced_count}, pruned={pruned['snapshots_pruned']}"
     )
+
+def _web_intel_crawl(ctx: AppContext) -> str:
+    if ctx.web_intel is None:
+        return "skipped: web_intel service unavailable"
+    res = ctx.web_intel.crawl_due_sources(
+        max_sources=ctx.settings.workers.web_intel_sources_per_run,
+    )
+    return f"crawled {res['sources_crawled']} source(s)"
+

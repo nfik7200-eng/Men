@@ -50,6 +50,7 @@ from bip.api.routes import (
     wallets,
     watchlists,
     web,
+    web_intel,
 )
 from bip.config.settings import Environment, Settings, load_settings
 from bip.config.store import EffectiveSettings, LayeredEnviron, store_for
@@ -98,6 +99,7 @@ from bip.sources.client import Transport as SourceTransport
 from bip.sources.service import SourcesService
 from bip.storage.disk_guard import DiskGuard, guard_from_settings
 from bip.web.service import FeedService
+from bip.web_intel.service import WebIntelService
 from bip.web.transport import HardenedFetchTransport
 
 API_PREFIX = "/api/v1"
@@ -298,7 +300,9 @@ def create_app(
         ctx.review = ReviewService(repo)
         ctx.ranking = SignalRanking(repo, ctx.review, cfg.ml)
         ctx.expansion = ExpansionEngine(repo, cfg, ctx.discovery, ctx.review)
-        ctx.research = ResearchManager(ctx, llm_provider or build_provider(cfg.ai, layered))
+        resolved_llm = llm_provider or build_provider(cfg.ai, layered)
+        ctx.research = ResearchManager(ctx, resolved_llm)
+        ctx.web_intel = WebIntelService(ctx.repo, cfg, llm_provider=resolved_llm)
         if cfg.workers.enabled:
             ctx.scheduler = Scheduler(
                 repo,
@@ -355,6 +359,7 @@ def create_app(
         setup,
         sources,
         web,
+        web_intel,
     ):
         app.include_router(module.router, prefix=API_PREFIX)
 

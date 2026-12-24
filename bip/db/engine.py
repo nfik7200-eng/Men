@@ -416,6 +416,21 @@ def _external_intel_and_unseen_ml(conn: Connection) -> None:
         table.create(conn, checkfirst=True)
 
 
+def _web_intel_tables(conn: Connection) -> None:
+    """v28: Web Intelligence Scraper tables and optional SQLite FTS5 search index."""
+    for table in schema.V28_TABLES:
+        table.create(conn, checkfirst=True)
+    try:
+        conn.execute(
+            text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS web_intel_documents_fts "
+                "USING fts5(document_id UNINDEXED, title, description, text_content, ai_summary)"
+            )
+        )
+    except Exception:
+        pass
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial operational schema", _initial_schema),
     Migration(
@@ -446,6 +461,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(25, "keyed REST integrations and prices", _sources),
     Migration(26, "BigQuery monthly scan ledger", _bigquery_usage),
     Migration(27, "free non-RPC intel snapshots and unseen ML tables", _external_intel_and_unseen_ml),
+    Migration(28, "web intelligence scraper tables and FTS5 index", _web_intel_tables),
 )
 assert MIGRATIONS[-1].version == schema.SCHEMA_VERSION  # noqa: S101 - import-time invariant
 

@@ -33,7 +33,7 @@ from sqlalchemy import (
 
 from bip.db.types import UTCDateTime
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 metadata = MetaData(
     naming_convention={
@@ -1990,3 +1990,158 @@ ml_model_evaluations = Table(
 """Strict unseen-entity & temporal holdout evaluation reports for BIP ML models."""
 
 V27_TABLES = (external_intel_snapshots, ml_training_samples, ml_model_evaluations)
+
+
+# ----------------------------------------- v28: Web Intelligence Scraper subsystem
+
+web_intel_sources = Table(
+    "web_intel_sources",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source_key", String(100), nullable=False, unique=True),
+    Column("name", String(200), nullable=False),
+    Column("category", String(40), nullable=False),
+    Column("base_url", String(1000), nullable=False),
+    Column("seed_urls_json", Text, nullable=False),
+    Column("feed_urls_json", Text, nullable=False),
+    Column("sitemap_urls_json", Text, nullable=False),
+    Column("allowed_domains_json", Text, nullable=False),
+    Column("allow_patterns_json", Text, nullable=False),
+    Column("deny_patterns_json", Text, nullable=False),
+    Column("selectors_json", Text, nullable=False),
+    Column("render_mode", String(24), nullable=False),
+    Column("respect_robots_txt", Boolean, nullable=False),
+    Column("rate_limit_rps", Float, nullable=False),
+    Column("max_depth", Integer, nullable=False),
+    Column("request_budget", Integer, nullable=False),
+    Column("schedule_minutes", Integer, nullable=False),
+    Column("enabled", Boolean, nullable=False),
+    Column("last_crawled_at", UTCDateTime, nullable=True),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("updated_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "category IN ('docs', 'security_advisory', 'incident_report', 'feed', 'general')",
+        name="web_intel_source_category",
+    ),
+    CheckConstraint(
+        "render_mode IN ('scrapy', 'http', 'playwright')",
+        name="web_intel_source_render_mode",
+    ),
+    Index("ix_web_intel_sources_enabled", "enabled"),
+    Index("ix_web_intel_sources_category", "category"),
+)
+"""Configurable source registry for BIP's Web Intelligence Scraper subsystem."""
+
+web_intel_crawl_runs = Table(
+    "web_intel_crawl_runs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source_id", Integer, ForeignKey("web_intel_sources.id", ondelete="CASCADE"), nullable=False),
+    Column("engine", String(24), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("pages_fetched", Integer, nullable=False),
+    Column("pages_unchanged", Integer, nullable=False),
+    Column("pages_changed", Integer, nullable=False),
+    Column("pages_blocked", Integer, nullable=False),
+    Column("entities_extracted", Integer, nullable=False),
+    Column("error_summary", Text, nullable=True),
+    Column("started_at", UTCDateTime, nullable=False),
+    Column("finished_at", UTCDateTime, nullable=True),
+    CheckConstraint("engine IN ('scrapy', 'http', 'playwright')", name="web_intel_run_engine"),
+    CheckConstraint("status IN ('running', 'completed', 'partial', 'blocked', 'failed')", name="web_intel_run_status"),
+    Index("ix_web_intel_runs_source_started", "source_id", "started_at"),
+)
+"""Per-run audit, compliance, and request-budget tracking for web intelligence crawls."""
+
+web_intel_documents = Table(
+    "web_intel_documents",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source_id", Integer, ForeignKey("web_intel_sources.id", ondelete="CASCADE"), nullable=False),
+    Column("url", String(2000), nullable=False),
+    Column("canonical_url", String(2000), nullable=False, unique=True),
+    Column("content_type", String(120), nullable=True),
+    Column("http_status", Integer, nullable=True),
+    Column("access_status", String(32), nullable=False),
+    Column("title", String(500), nullable=True),
+    Column("description", Text, nullable=True),
+    Column("author", String(200), nullable=True),
+    Column("published_at", String(80), nullable=True),
+    Column("text_content", Text, nullable=False),
+    Column("metadata_json", Text, nullable=False),
+    Column("links_json", Text, nullable=False),
+    Column("tables_json", Text, nullable=False),
+    Column("raw_evidence_excerpt", Text, nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("version_count", Integer, nullable=False),
+    Column("ai_summary", Text, nullable=True),
+    Column("ai_provider", String(80), nullable=True),
+    Column("first_seen_at", UTCDateTime, nullable=False),
+    Column("last_fetched_at", UTCDateTime, nullable=False),
+    Column("last_changed_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "access_status IN ('ok', 'access_restricted', 'robots_disallowed', 'captcha_blocked', 'error')",
+        name="web_intel_doc_access_status",
+    ),
+    Index("ix_web_intel_docs_source_id", "source_id"),
+    Index("ix_web_intel_docs_content_hash", "content_hash"),
+    Index("ix_web_intel_docs_last_fetched", "last_fetched_at"),
+)
+"""Canonical current document records with provenance, bounded raw evidence, and change hashes."""
+
+web_intel_document_versions = Table(
+    "web_intel_document_versions",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("document_id", Integer, ForeignKey("web_intel_documents.id", ondelete="CASCADE"), nullable=False),
+    Column("crawl_run_id", Integer, ForeignKey("web_intel_crawl_runs.id", ondelete="SET NULL"), nullable=True),
+    Column("version_number", Integer, nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("title", String(500), nullable=True),
+    Column("text_excerpt", Text, nullable=False),
+    Column("diff_summary", Text, nullable=True),
+    Column("captured_at", UTCDateTime, nullable=False),
+    UniqueConstraint("document_id", "version_number"),
+    Index("ix_web_intel_versions_doc", "document_id", "captured_at"),
+)
+"""Historical document snapshots and diff summaries for content change monitoring."""
+
+web_intel_entities = Table(
+    "web_intel_entities",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("document_id", Integer, ForeignKey("web_intel_documents.id", ondelete="CASCADE"), nullable=False),
+    Column("entity_type", String(32), nullable=False),
+    Column("chain", String(24), nullable=False),
+    Column("value", String(200), nullable=False),
+    Column("normalized_value", String(200), nullable=False),
+    Column("context_snippet", Text, nullable=False),
+    Column("extraction_method", String(24), nullable=False),
+    Column("confidence", Float, nullable=False),
+    Column("verification_status", String(24), nullable=False),
+    Column("correlated_wallet_id", Integer, nullable=True),
+    Column("correlated_entity_id", Integer, nullable=True),
+    Column("on_watchlist", Boolean, nullable=False),
+    Column("corroboration_notes", Text, nullable=True),
+    Column("created_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "entity_type IN ('eth_address', 'sol_address', 'eth_tx_hash', 'sol_tx_sig', 'contract_address', 'protocol_name')",
+        name="web_intel_entity_type",
+    ),
+    CheckConstraint("chain IN ('ethereum', 'solana', 'multi', 'unknown')", name="web_intel_entity_chain"),
+    CheckConstraint("extraction_method IN ('regex', 'selector', 'ai')", name="web_intel_entity_method"),
+    CheckConstraint("verification_status IN ('unverified', 'corroborated', 'disputed')", name="web_intel_entity_verification"),
+    UniqueConstraint("document_id", "entity_type", "normalized_value"),
+    Index("ix_web_intel_entities_norm", "chain", "normalized_value"),
+    Index("ix_web_intel_entities_type", "entity_type"),
+    Index("ix_web_intel_entities_watchlist", "on_watchlist"),
+)
+"""Extracted crypto addresses, tx hashes, contracts, and protocol names (unverified by default)."""
+
+V28_TABLES = (
+    web_intel_sources,
+    web_intel_crawl_runs,
+    web_intel_documents,
+    web_intel_document_versions,
+    web_intel_entities,
+)

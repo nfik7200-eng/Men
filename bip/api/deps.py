@@ -44,6 +44,7 @@ from bip.security.bootstrap import FirstAdminCode
 from bip.sources.service import SourcesService
 from bip.storage.disk_guard import DiskGuard
 from bip.web.service import FeedService
+from bip.web_intel.service import WebIntelService
 
 WRITE_RESERVE_BYTES = 64 * 1024
 """Headroom each write request must have under the disk guard."""
@@ -105,6 +106,7 @@ class AppContext:
     sources: SourcesService | None = None
     """Keyed REST integrations (always set by ``create_app``)."""
     web: FeedService | None = None
+    web_intel: WebIntelService | None = None
     """Owner-configured web feeds (always set by ``create_app``)."""
     first_admin: FirstAdminCode | None = None
     """Set while sign-in is required and no user exists (``POST /auth/bootstrap``)."""

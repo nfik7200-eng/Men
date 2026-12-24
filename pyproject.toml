@@ -35,6 +35,10 @@ lake = [
     "duckdb>=2.0.1,<3",
     "pyarrow>=26.0.1,<27",
 ]
+# The web-intel runtime provides Scrapy + parsel/lxml/protego/defusedxml for compliant web scraping.
+web-intel = [
+    "scrapy>=2.12,<3",
+]
 
 [build-system]
 requires = ["hatchling>=1.25"]
@@ -76,4 +80,4 @@ filterwarnings = ["error"]
 known-first-party = ["bip", "tests"]
 
 [tool.uv]
-default-groups = ["dev", "ml", "lake"]
+default-groups = ["dev", "ml", "lake", "web-intel"]
