@@ -329,6 +329,10 @@ class WorkersSettings(BaseModel):
     worthy_wallets_enabled: bool = False
     """Qualify worthy wallets and refresh opportunity leads (local DB only by default)."""
     worthy_wallets_interval_minutes: Annotated[int, Field(ge=10, le=24 * 60)] = 60
+    free_data_enrichment_enabled: bool = True
+    """Periodically fetch and persist zero-key non-RPC wallet, pool, and market intel for ML."""
+    free_data_enrichment_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 60
+    free_data_enrichment_wallets_per_run: Annotated[int, Field(ge=5, le=200)] = 25
     catalyst_brief_interval_minutes: Annotated[int, Field(ge=15, le=1440)] = 120
     freshness_stale_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
     freshness_alert_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6

@@ -285,3 +285,34 @@ def live_ml_retrain(ctx: Context) -> dict[str, Any]:
 @router.post("/live/rollback")
 def live_ml_rollback(ctx: Context) -> dict[str, Any]:
     return _live_pipeline(ctx).rollback()
+
+
+@router.get("/unseen/roles")
+def unseen_ml_roles(ctx: Context) -> J:
+    """Return the documented role catalog for Men/BIP's 5-role Unseen ML Intelligence Suite."""
+    from bip.ml.unseen_trainer import MODEL_ROLES, SUITE_VERSION
+    from bip.sources.bigquery_public import bigquery_public_status
+
+    return {
+        "suite_version": SUITE_VERSION,
+        "roles": MODEL_ROLES,
+        "bigquery_public": bigquery_public_status(ctx.settings),
+    }
+
+
+@router.get("/unseen/evaluations")
+def unseen_ml_evaluations(ctx: Context, limit: Limit = 20) -> J:
+    """Return persisted strict unseen-entity & temporal holdout ML evaluation reports."""
+    from bip.ml.unseen_trainer import UnseenMLSuite
+
+    suite = UnseenMLSuite(ctx.repo, ctx.settings)
+    return {"evaluations": suite.latest_evaluations(limit=limit)}
+
+
+@router.post("/unseen/train")
+def unseen_ml_train(ctx: WritableContext, chain: str = Query(default="ethereum")) -> J:
+    """Run the 5-role Unseen ML Intelligence Suite on persisted RPC + non-RPC data."""
+    from bip.ml.unseen_trainer import UnseenMLSuite
+
+    suite = UnseenMLSuite(ctx.repo, ctx.settings)
+    return suite.train_all(chain=chain)

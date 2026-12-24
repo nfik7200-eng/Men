@@ -33,7 +33,7 @@ from sqlalchemy import (
 
 from bip.db.types import UTCDateTime
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 metadata = MetaData(
     naming_convention={
@@ -1925,3 +1925,68 @@ bigquery_usage = Table(
 owner's monthly scan budget across restarts; Google's own bill is the authority."""
 
 V26_TABLES = (bigquery_usage,)
+
+
+# ----------------------------------------- v27: free non-RPC intel & unseen ML
+
+external_intel_snapshots = Table(
+    "external_intel_snapshots",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("provider", String(64), nullable=False),
+    Column("kind", String(64), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("subject", String(200), nullable=False),
+    Column("features_json", Text, nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    UniqueConstraint("provider", "kind", "chain", "subject"),
+    Index("ix_ext_intel_chain_subject", "chain", "subject"),
+    Index("ix_ext_intel_fetched_at", "fetched_at"),
+)
+"""Deduplicated snapshots from free non-RPC blockchain data providers (Ethplorer, Sourcify,
+GoPlusLabs, Blockscout, DefiLlama, GeckoTerminal, DexScreener, RugCheck, CoinGecko, BigQuery)."""
+
+ml_training_samples = Table(
+    "ml_training_samples",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("entity_key", String(240), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("address", String(200), nullable=False),
+    Column("entity_kind", String(32), nullable=False),
+    Column("as_of", UTCDateTime, nullable=False),
+    Column("label_name", String(64), nullable=False),
+    Column("label_value", Integer, nullable=True),
+    Column("label_class", String(64), nullable=True),
+    Column("label_source", String(100), nullable=False),
+    Column("features_json", Text, nullable=False),
+    Column("data_sources_json", Text, nullable=False),
+    Column("created_at", UTCDateTime, nullable=False),
+    UniqueConstraint("entity_key", "label_name", "as_of"),
+    Index("ix_ml_samples_chain_kind_label", "chain", "entity_kind", "label_name"),
+    Index("ix_ml_samples_as_of", "as_of"),
+)
+"""Entity-scoped, timestamped feature+label training samples persisted for unseen-entity ML."""
+
+ml_model_evaluations = Table(
+    "ml_model_evaluations",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("model_name", String(100), nullable=False),
+    Column("model_version", String(40), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("eval_kind", String(64), nullable=False),
+    Column("train_entities", Integer, nullable=False),
+    Column("test_entities", Integer, nullable=False),
+    Column("metrics_json", Text, nullable=False),
+    Column("top_unseen_json", Text, nullable=False),
+    Column("notes", Text, nullable=True),
+    Column("evaluated_at", UTCDateTime, nullable=False),
+    Index("ix_ml_evals_model_chain", "model_name", "chain"),
+    Index("ix_ml_evals_evaluated_at", "evaluated_at"),
+)
+"""Strict unseen-entity & temporal holdout evaluation reports for BIP ML models."""
+
+V27_TABLES = (external_intel_snapshots, ml_training_samples, ml_model_evaluations)

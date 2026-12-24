@@ -432,13 +432,13 @@ class LiveRetrainingPipeline:
             X_train = scaler.fit_transform(X_train_raw)
             X_val = scaler.transform(X_val_raw)
 
-            base_lr = LogisticRegression(max_iter=500, random_state=42)
+            base_lr = LogisticRegression(max_iter=500, class_weight="balanced", random_state=42)
             base_lr.fit(X_train, y_train)
 
             min_train_class = min(Counter(y_train).values())
             if min_train_class >= 3:
                 cv_folds = min(3, min_train_class)
-                clf: Any = CalibratedClassifierCV(LogisticRegression(max_iter=500, random_state=42), cv=cv_folds, method='sigmoid')
+                clf: Any = CalibratedClassifierCV(LogisticRegression(max_iter=500, class_weight="balanced", random_state=42), cv=cv_folds, method='sigmoid')
                 clf.fit(X_train, y_train)
                 calibrated = True
             else:

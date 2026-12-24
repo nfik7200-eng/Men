@@ -267,6 +267,17 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Qualify worthy smart-money wallets (excluding CEX/DEX/MEV/wash/rug noise) and refresh opportunity leads.",
             )
         )
+    if w.free_data_enrichment_enabled:
+        jobs.append(
+            Job(
+                "free_data_enrichment",
+                timedelta(minutes=w.free_data_enrichment_interval_minutes),
+                lambda: _free_data_enrichment(ctx),
+                "Fetch and persist zero-key non-RPC blockchain data (Ethplorer, Sourcify, GoPlus, "
+                "DefiLlama, GeckoTerminal, DexScreener, RugCheck) into SQLite for unseen ML training.",
+                contacts_providers=True,
+            )
+        )
     if w.catalyst_brief_enabled:
         jobs.append(
             Job(
@@ -649,4 +660,23 @@ def _worthy_wallets_refresh(ctx: AppContext) -> str:
     return (
         f"qualified={r['qualified_wallets']}, excluded={r['excluded_noise']}, "
         f"promoted={r['promoted']}, opps={r['opportunities_persisted']}"
+    )
+
+
+def _free_data_enrichment(ctx: AppContext) -> str:
+    from bip.sources.free_data_store import FreeDataStore
+
+    store = FreeDataStore(ctx.repo, ctx.settings)
+    mkt = store.ingest_market_and_token_snapshots(max_tokens=16)
+    wal = store.enrich_wallets(
+        chain="ethereum",
+        limit=ctx.settings.workers.free_data_enrichment_wallets_per_run,
+        try_blockscout=False,
+        write_wallet_labels=True,
+    )
+    pruned = store.prune_old_snapshots()
+    return (
+        f"snapshots={mkt['snapshots']}, token_samples={mkt['token_samples']}, "
+        f"wallets_enriched={wal['enriched']} (contracts={wal['contracts_found']}, eoas={wal['eoas_found']}), "
+        f"pruned={pruned['snapshots_pruned']}"
     )

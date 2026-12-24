@@ -454,3 +454,530 @@ class FreeDataHub:
             ]
 
         return self._cached_fetch(["rss_feed", url, limit], ttl_s, _load)
+
+
+    # ---------------------------------------------------------------- Blockscout REST v2 (free)
+
+    _BLOCKSCOUT_BASES: dict[str, str] = {
+        "ethereum": "https://eth.blockscout.com/api/v2",
+        "base": "https://base.blockscout.com/api/v2",
+        "arbitrum": "https://arbitrum.blockscout.com/api/v2",
+        "optimism": "https://optimism.blockscout.com/api/v2",
+    }
+
+    _EVM_CHAIN_IDS: dict[str, int] = {
+        "ethereum": 1,
+        "optimism": 10,
+        "bnb": 56,
+        "polygon": 137,
+        "base": 8453,
+        "arbitrum": 42161,
+    }
+
+    def _blockscout_base(self, chain: str) -> str:
+        key = chain.strip().lower()
+        base = self._BLOCKSCOUT_BASES.get(key)
+        if not base:
+            raise FreeDataError(f"unsupported Blockscout chain: {chain}")
+        return base
+
+    def get_blockscout_address(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        ttl_s: float = 300.0,
+    ) -> dict[str, Any]:
+        """Fetch address metadata & contract verification flags from Blockscout REST v2."""
+        addr = address.strip()
+        base = self._blockscout_base(chain)
+
+        def _load() -> dict[str, Any]:
+            data = self._get_json(f"{base}/addresses/{quote(addr)}")
+            if not isinstance(data, dict):
+                return {}
+            coin_wei = data.get("coin_balance")
+            try:
+                balance_eth = float(coin_wei) / 1e18 if coin_wei is not None else 0.0
+            except (TypeError, ValueError):
+                balance_eth = 0.0
+            return {
+                "address": data.get("hash") or addr,
+                "chain": chain.lower(),
+                "is_contract": bool(data.get("is_contract", False)),
+                "is_verified": bool(data.get("is_verified", False)),
+                "is_scam": bool(data.get("is_scam", False)),
+                "name": data.get("name"),
+                "balance_native": balance_eth,
+                "has_token_transfers": bool(data.get("has_token_transfers", False)),
+                "has_tokens": bool(data.get("has_tokens", False)),
+                "has_logs": bool(data.get("has_logs", False)),
+                "creator_address": data.get("creator_address_hash"),
+                "implementation_name": data.get("implementation_name"),
+            }
+
+        return self._cached_fetch(["blockscout_address", chain.lower(), addr.lower()], ttl_s, _load)
+
+    def get_blockscout_address_counters(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        ttl_s: float = 300.0,
+    ) -> dict[str, Any]:
+        """Fetch address transaction/transfer/gas counters from Blockscout REST v2."""
+        addr = address.strip()
+        base = self._blockscout_base(chain)
+
+        def _load() -> dict[str, Any]:
+            data = self._get_json(f"{base}/addresses/{quote(addr)}/counters")
+            if not isinstance(data, dict):
+                return {}
+            def _to_int(val: Any) -> int:
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    return 0
+            return {
+                "address": addr,
+                "chain": chain.lower(),
+                "transactions_count": _to_int(data.get("transactions_count")),
+                "token_transfers_count": _to_int(data.get("token_transfers_count")),
+                "gas_usage_count": _to_int(data.get("gas_usage_count")),
+                "validations_count": _to_int(data.get("validations_count")),
+            }
+
+        return self._cached_fetch(["blockscout_counters", chain.lower(), addr.lower()], ttl_s, _load)
+
+    def get_blockscout_address_tokens(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        limit: int = 25,
+        ttl_s: float = 300.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch ERC-20/NFT token balances from Blockscout REST v2."""
+        addr = address.strip()
+        base = self._blockscout_base(chain)
+
+        def _load() -> list[dict[str, Any]]:
+            data = self._get_json(f"{base}/addresses/{quote(addr)}/token-balances")
+            items = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) else [])
+            if not isinstance(items, list):
+                return []
+            out: list[dict[str, Any]] = []
+            for row in items[: max(1, limit)]:
+                tok = row.get("token") or {}
+                out.append(
+                    {
+                        "token_address": tok.get("address") or tok.get("address_hash"),
+                        "symbol": tok.get("symbol"),
+                        "name": tok.get("name"),
+                        "token_type": tok.get("type"),
+                        "decimals": tok.get("decimals"),
+                        "value": row.get("value"),
+                    }
+                )
+            return out
+
+        return self._cached_fetch(["blockscout_tokens", chain.lower(), addr.lower(), limit], ttl_s, _load)
+
+    def get_blockscout_address_txs(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        limit: int = 20,
+        ttl_s: float = 180.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch recent transactions for an address from Blockscout REST v2."""
+        addr = address.strip()
+        base = self._blockscout_base(chain)
+
+        def _load() -> list[dict[str, Any]]:
+            data = self._get_json(f"{base}/addresses/{quote(addr)}/transactions")
+            items = data.get("items") if isinstance(data, dict) else []
+            if not isinstance(items, list):
+                return []
+            out: list[dict[str, Any]] = []
+            for tx in items[: max(1, limit)]:
+                out.append(
+                    {
+                        "hash": tx.get("hash"),
+                        "timestamp": tx.get("timestamp"),
+                        "status": tx.get("status"),
+                        "method": tx.get("method"),
+                        "from": (tx.get("from") or {}).get("hash"),
+                        "to": (tx.get("to") or {}).get("hash"),
+                        "value": tx.get("value"),
+                        "fee": (tx.get("fee") or {}).get("value"),
+                    }
+                )
+            return out
+
+        return self._cached_fetch(["blockscout_txs", chain.lower(), addr.lower(), limit], ttl_s, _load)
+
+    # ---------------------------------------------------------------- Ethplorer (freekey)
+
+    def get_ethplorer_address_info(
+        self,
+        address: str,
+        *,
+        ttl_s: float = 300.0,
+    ) -> dict[str, Any]:
+        """Fetch Ethereum address balance, lifetime tx count, contract metadata, and ERC-20 holdings."""
+        addr = address.strip()
+
+        def _load() -> dict[str, Any]:
+            url = f"https://api.ethplorer.io/getAddressInfo/{quote(addr)}?apiKey=freekey"
+            data = self._get_json(url)
+            if not isinstance(data, dict):
+                return {}
+            eth_info = data.get("ETH") or {}
+            contract_info = data.get("contractInfo") or {}
+            token_info = data.get("tokenInfo") or {}
+            tokens = data.get("tokens") or []
+            price_obj = eth_info.get("price") if isinstance(eth_info.get("price"), dict) else {}
+            eth_bal = float(eth_info.get("balance") or 0.0)
+            eth_rate = float(price_obj.get("rate") or 0.0)
+            token_usd_total = 0.0
+            for t in tokens:
+                ti = t.get("tokenInfo") or {}
+                tp = ti.get("price") if isinstance(ti.get("price"), dict) else {}
+                rate = float(tp.get("rate") or 0.0)
+                if rate > 0:
+                    try:
+                        dec = int(ti.get("decimals") or 0)
+                        raw = float(t.get("rawBalance") or t.get("balance") or 0.0)
+                        bal = raw / (10 ** dec) if dec > 0 else raw
+                        if bal < 1e12:  # guard against spoofed spam token supply
+                            token_usd_total += min(bal * rate, 1e9)
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            is_contract = bool(contract_info) or bool(token_info)
+            return {
+                "address": data.get("address") or addr,
+                "chain": "ethereum",
+                "is_contract": is_contract,
+                "is_token_contract": bool(token_info),
+                "creator_address": contract_info.get("creatorAddress"),
+                "creation_timestamp": contract_info.get("timestamp"),
+                "eth_balance": eth_bal,
+                "eth_usd": round(eth_bal * eth_rate, 2) if eth_rate else 0.0,
+                "tx_count": int(data.get("countTxs") or 0),
+                "token_holdings_count": len(tokens),
+                "token_usd_estimate": round(token_usd_total, 2),
+                "token_symbol": token_info.get("symbol"),
+                "token_holders": int(token_info.get("holdersCount") or 0) if token_info else 0,
+            }
+
+        return self._cached_fetch(["ethplorer_addr", addr.lower()], ttl_s, _load)
+
+    # ---------------------------------------------------------------- Sourcify v2
+
+    def get_sourcify_contract(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        ttl_s: float = 900.0,
+    ) -> dict[str, Any]:
+        """Check free contract source verification status on Sourcify v2."""
+        addr = address.strip()
+        chain_id = self._EVM_CHAIN_IDS.get(chain.strip().lower(), 1)
+
+        def _load() -> dict[str, Any]:
+            url = f"https://sourcify.dev/server/v2/contract/{chain_id}/{quote(addr)}"
+            status, body, _ = self._fetcher("GET", url, None, self._timeout_s)
+            if status == 404:
+                return {
+                    "address": addr,
+                    "chain": chain.lower(),
+                    "chain_id": chain_id,
+                    "verified": False,
+                    "match": None,
+                    "verified_at": None,
+                }
+            if status >= 400:
+                raise FreeDataError(f"Sourcify returned HTTP {status}")
+            data = json.loads(body) if body else {}
+            match_val = data.get("match")
+            return {
+                "address": addr,
+                "chain": chain.lower(),
+                "chain_id": chain_id,
+                "verified": match_val in {"exact_match", "match", "full_match", "partial_match"},
+                "match": match_val,
+                "creation_match": data.get("creationMatch"),
+                "runtime_match": data.get("runtimeMatch"),
+                "verified_at": data.get("verifiedAt"),
+            }
+
+        return self._cached_fetch(["sourcify_v2", chain_id, addr.lower()], ttl_s, _load)
+
+    # ---------------------------------------------------------------- GoPlusLabs Security API
+
+    def get_goplus_address_security(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        ttl_s: float = 600.0,
+    ) -> dict[str, Any]:
+        """Query GoPlusLabs free address security API (phishing, mixer, blacklist, malicious flags)."""
+        addr = address.strip()
+        chain_id = self._EVM_CHAIN_IDS.get(chain.strip().lower(), 1)
+
+        def _load() -> dict[str, Any]:
+            url = f"https://api.gopluslabs.io/api/v1/address_security/{quote(addr)}?chain_id={chain_id}"
+            data = self._get_json(url)
+            res = (data.get("result") or {}) if isinstance(data, dict) else {}
+            flag_keys = (
+                "cybercrime",
+                "money_laundering",
+                "financial_crime",
+                "darkweb_transactions",
+                "phishing_activities",
+                "fake_kyc",
+                "blacklist_doubt",
+                "stealing_attack",
+                "blackmail_activities",
+                "sanctioned",
+                "malicious_mining_activities",
+                "mixer",
+                "honeypot_related_address",
+            )
+            active_flags = [k for k in flag_keys if str(res.get(k, "0")) == "1"]
+            return {
+                "address": addr,
+                "chain": chain.lower(),
+                "chain_id": chain_id,
+                "is_contract": str(res.get("contract_address", "0")) == "1",
+                "risk_flag_count": len(active_flags),
+                "risk_flags": active_flags,
+                "malicious_score": min(1.0, len(active_flags) / 3.0),
+                "data_source": res.get("data_source"),
+            }
+
+        return self._cached_fetch(["goplus_addr_sec", chain_id, addr.lower()], ttl_s, _load)
+
+    def get_goplus_token_security(
+        self,
+        token_address: str,
+        *,
+        chain: str = "ethereum",
+        ttl_s: float = 600.0,
+    ) -> dict[str, Any]:
+        """Query GoPlusLabs free token security API (honeypot, mintable, tax, proxy, holder risk)."""
+        addr = token_address.strip().lower()
+        chain_id = self._EVM_CHAIN_IDS.get(chain.strip().lower(), 1)
+
+        def _load() -> dict[str, Any]:
+            url = f"https://api.gopluslabs.io/api/v1/token_security/{chain_id}?contract_addresses={quote(addr)}"
+            data = self._get_json(url)
+            res = ((data.get("result") or {}).get(addr)) if isinstance(data, dict) else None
+            if not isinstance(res, dict):
+                return {"address": addr, "chain": chain.lower(), "found": False}
+            def _f(k: str) -> float:
+                try:
+                    return float(res.get(k) or 0.0)
+                except (TypeError, ValueError):
+                    return 0.0
+            def _b(k: str) -> bool:
+                return str(res.get(k, "0")) == "1"
+            return {
+                "address": addr,
+                "chain": chain.lower(),
+                "found": True,
+                "token_name": res.get("token_name"),
+                "token_symbol": res.get("token_symbol"),
+                "is_open_source": _b("is_open_source"),
+                "is_proxy": _b("is_proxy"),
+                "is_mintable": _b("is_mintable"),
+                "is_honeypot": _b("is_honeypot"),
+                "can_take_back_ownership": _b("can_take_back_ownership"),
+                "owner_change_balance": _b("owner_change_balance"),
+                "hidden_owner": _b("hidden_owner"),
+                "cannot_sell_all": _b("cannot_sell_all"),
+                "buy_tax": _f("buy_tax"),
+                "sell_tax": _f("sell_tax"),
+                "holder_count": int(_f("holder_count")),
+                "lp_holder_count": int(_f("lp_holder_count")),
+            }
+
+        return self._cached_fetch(["goplus_tok_sec", chain_id, addr], ttl_s, _load)
+
+    # ---------------------------------------------------------------- RugCheck.xyz (Solana)
+
+    def get_rugcheck_solana_token(
+        self,
+        mint: str,
+        *,
+        ttl_s: float = 600.0,
+    ) -> dict[str, Any]:
+        """Fetch free Solana token rug-risk summary from RugCheck.xyz."""
+        m = mint.strip()
+
+        def _load() -> dict[str, Any]:
+            url = f"https://api.rugcheck.xyz/v1/tokens/{quote(m)}/report/summary"
+            data = self._get_json(url)
+            if not isinstance(data, dict):
+                return {}
+            risks = data.get("risks") or []
+            return {
+                "mint": m,
+                "chain": "solana",
+                "token_program": data.get("tokenProgram"),
+                "token_type": data.get("tokenType"),
+                "score": float(data.get("score") or 0.0),
+                "score_normalised": float(data.get("score_normalised") or 0.0),
+                "lp_locked_pct": float(data.get("lpLockedPct") or 0.0),
+                "risk_count": len(risks) if isinstance(risks, list) else 0,
+                "risk_names": [r.get("name") for r in risks[:8] if isinstance(r, dict)],
+            }
+
+        return self._cached_fetch(["rugcheck_sol", m], ttl_s, _load)
+
+    # ---------------------------------------------------------------- DefiLlama Chains & CoinGecko Public
+
+    def get_defillama_chains(self, *, limit: int = 50, ttl_s: float = 600.0) -> list[dict[str, Any]]:
+        """Fetch chain TVL rankings from DefiLlama (zero API key)."""
+        def _load() -> list[dict[str, Any]]:
+            data = self._get_json("https://api.llama.fi/v2/chains")
+            if not isinstance(data, list):
+                return []
+            ordered = sorted(data, key=lambda c: float(c.get("tvl") or 0.0), reverse=True)
+            return [
+                {
+                    "name": c.get("name"),
+                    "token_symbol": c.get("tokenSymbol"),
+                    "gecko_id": c.get("gecko_id"),
+                    "tvl": float(c.get("tvl") or 0.0),
+                }
+                for c in ordered[: max(1, limit)]
+            ]
+
+        return self._cached_fetch(["defillama_chains", limit], ttl_s, _load)
+
+    def get_coingecko_markets(
+        self,
+        *,
+        limit: int = 30,
+        vs_currency: str = "usd",
+        ttl_s: float = 300.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch free public CoinGecko market data (no API key required)."""
+        per_page = max(1, min(limit, 100))
+
+        def _load() -> list[dict[str, Any]]:
+            url = (
+                f"https://api.coingecko.com/api/v3/coins/markets"
+                f"?vs_currency={quote(vs_currency)}&order=market_cap_desc&per_page={per_page}&page=1"
+            )
+            data = self._get_json(url)
+            if not isinstance(data, list):
+                return []
+            return [
+                {
+                    "id": c.get("id"),
+                    "symbol": c.get("symbol"),
+                    "name": c.get("name"),
+                    "current_price": float(c.get("current_price") or 0.0),
+                    "market_cap": float(c.get("market_cap") or 0.0),
+                    "total_volume": float(c.get("total_volume") or 0.0),
+                    "price_change_percentage_24h": float(c.get("price_change_percentage_24h") or 0.0),
+                    "market_cap_rank": c.get("market_cap_rank"),
+                }
+                for c in data
+            ]
+
+        return self._cached_fetch(["coingecko_markets", vs_currency, per_page], ttl_s, _load)
+
+    # ---------------------------------------------------------------- Unified Non-RPC Address Enricher
+
+    def enrich_evm_address(
+        self,
+        address: str,
+        *,
+        chain: str = "ethereum",
+        try_blockscout: bool = False,
+    ) -> dict[str, Any]:
+        """Enrich an EVM address using zero-key non-RPC providers (Ethplorer, Sourcify, GoPlus, optional Blockscout)."""
+        addr = address.strip()
+        chain_l = chain.strip().lower()
+        sources_used: list[str] = []
+        raw: dict[str, Any] = {}
+        features: dict[str, Any] = {
+            "is_contract": None,
+            "is_token_contract": 0.0,
+            "contract_verified": 0.0,
+            "native_balance": 0.0,
+            "external_tx_count": 0.0,
+            "token_holdings_count": 0.0,
+            "token_usd_estimate": 0.0,
+            "goplus_risk_flag_count": 0.0,
+            "goplus_malicious_score": 0.0,
+        }
+
+        if try_blockscout and chain_l in self._BLOCKSCOUT_BASES:
+            try:
+                bs = self.get_blockscout_address(addr, chain=chain_l)
+                raw["blockscout"] = bs
+                sources_used.append("blockscout")
+                features["is_contract"] = 1.0 if bs.get("is_contract") else 0.0
+                features["contract_verified"] = 1.0 if bs.get("is_verified") else 0.0
+                features["native_balance"] = float(bs.get("balance_native") or 0.0)
+                try:
+                    cnt = self.get_blockscout_address_counters(addr, chain=chain_l)
+                    raw["blockscout_counters"] = cnt
+                    features["external_tx_count"] = float(cnt.get("transactions_count") or 0.0)
+                except FreeDataError:
+                    pass
+            except FreeDataError:
+                pass
+
+        if chain_l == "ethereum" and "blockscout" not in sources_used:
+            try:
+                ep = self.get_ethplorer_address_info(addr)
+                if ep:
+                    raw["ethplorer"] = ep
+                    sources_used.append("ethplorer")
+                    features["is_contract"] = 1.0 if ep.get("is_contract") else 0.0
+                    features["is_token_contract"] = 1.0 if ep.get("is_token_contract") else 0.0
+                    features["native_balance"] = float(ep.get("eth_balance") or 0.0)
+                    features["external_tx_count"] = float(ep.get("tx_count") or 0.0)
+                    features["token_holdings_count"] = float(ep.get("token_holdings_count") or 0.0)
+                    features["token_usd_estimate"] = float(ep.get("token_usd_estimate") or 0.0)
+            except FreeDataError:
+                pass
+
+        if features["is_contract"] in (1.0, None):
+            try:
+                sc = self.get_sourcify_contract(addr, chain=chain_l)
+                raw["sourcify"] = sc
+                sources_used.append("sourcify")
+                if sc.get("verified"):
+                    features["contract_verified"] = 1.0
+                    features["is_contract"] = 1.0
+            except FreeDataError:
+                pass
+
+        try:
+            gp = self.get_goplus_address_security(addr, chain=chain_l)
+            raw["goplus"] = gp
+            sources_used.append("goplus")
+            features["goplus_risk_flag_count"] = float(gp.get("risk_flag_count") or 0.0)
+            features["goplus_malicious_score"] = float(gp.get("malicious_score") or 0.0)
+            if features["is_contract"] is None and "is_contract" in gp:
+                features["is_contract"] = 1.0 if gp.get("is_contract") else 0.0
+        except FreeDataError:
+            pass
+
+        return {
+            "address": addr,
+            "chain": chain_l,
+            "sources_used": sources_used,
+            "features": features,
+            "raw": raw,
+        }

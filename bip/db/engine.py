@@ -410,6 +410,12 @@ def _bigquery_usage(conn: Connection) -> None:
         table.create(conn, checkfirst=True)
 
 
+def _external_intel_and_unseen_ml(conn: Connection) -> None:
+    """v27: free non-RPC intel snapshots, ML training samples, and unseen-eval ledger."""
+    for table in schema.V27_TABLES:
+        table.create(conn, checkfirst=True)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial operational schema", _initial_schema),
     Migration(
@@ -439,6 +445,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(24, "web feeds", _web_feeds),
     Migration(25, "keyed REST integrations and prices", _sources),
     Migration(26, "BigQuery monthly scan ledger", _bigquery_usage),
+    Migration(27, "free non-RPC intel snapshots and unseen ML tables", _external_intel_and_unseen_ml),
 )
 assert MIGRATIONS[-1].version == schema.SCHEMA_VERSION  # noqa: S101 - import-time invariant
 
