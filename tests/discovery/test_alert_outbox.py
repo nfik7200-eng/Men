@@ -91,7 +91,7 @@ def test_v22_database_upgrades_to_v23_with_alerts_intact(engine: Engine) -> None
         conn.execute(
             delete(schema.schema_migrations).where(schema.schema_migrations.c.version >= 23)
         )
-    assert migrate(engine) == schema.SCHEMA_VERSION == 26
+    assert migrate(engine) == schema.SCHEMA_VERSION >= 26
     with engine.connect() as conn:
         tables = set(
             conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars()

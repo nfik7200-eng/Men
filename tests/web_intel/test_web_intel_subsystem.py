@@ -32,6 +32,8 @@ class _FixtureSite:
         self.advisory_version = 1
         self.private_hits = 0
         self.gated_hits = 0
+        self.flaky_hits = 0
+        self.broken_hits = 0
         site = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -160,6 +162,24 @@ class _FixtureSite:
                         "text/html",
                         "<html><title>Attention Required</title><body>Please complete CAPTCHA verification (cf-browser-verification)</body></html>",
                     )
+                    return
+
+                if path == "/flaky/retry-once.html":
+                    site.flaky_hits += 1
+                    if site.flaky_hits == 1:
+                        self._send(503, "text/plain", "temporary service unavailable")
+                    else:
+                        self._send(
+                            200,
+                            "text/html; charset=utf-8",
+                            "<html><head><title>Recovered Flaky Page</title></head>"
+                            "<body><p>Recovered after 503 retry for Uniswap.</p></body></html>",
+                        )
+                    return
+
+                if path == "/broken/always-500.html":
+                    site.broken_hits += 1
+                    self._send(500, "text/plain", "internal server error")
                     return
 
                 self._send(404, "text/plain", "not found")
@@ -454,5 +474,84 @@ def test_web_intel_fastapi_endpoints(tmp_path: Path) -> None:
 
         corr = client.get(f"/api/v1/web-intel/correlate/ethereum/{ETH_WALLET}").json()
         assert corr["mention_count"] >= 1
+
+    engine.dispose()
+
+
+def test_retry_handling_and_structured_failure_logs(tmp_path: Path) -> None:
+    """Verify transient 503 retries succeed, persistent 500 exhausts retries into structured failure logs,
+    and 403/CAPTCHA is never retried (tested on both HTTP and Scrapy engines + API)."""
+    settings = load_settings(data_root=tmp_path / "data", env="test")
+    engine = create_db_engine(settings)
+    app = create_app(settings, engine=engine)
+
+    with _FixtureSite() as site, TestClient(app) as client:
+        # 1. HTTP engine: 503 -> 200 retry recovery, persistent 500 -> failure log (3 attempts), 403 -> no retry (1 attempt)
+        r = client.post(
+            "/api/v1/web-intel/sources",
+            json={
+                "source_key": "retry_http_fixture",
+                "name": "Retry HTTP Fixture",
+                "category": "general",
+                "base_url": site.base_url,
+                "seed_urls": [
+                    f"{site.base_url}/flaky/retry-once.html",
+                    f"{site.base_url}/broken/always-500.html",
+                    f"{site.base_url}/gated/login.html",
+                ],
+                "allowed_domains": ["127.0.0.1"],
+                "render_mode": "http",
+                "respect_robots_txt": True,
+                "rate_limit_rps": 5.0,
+                "max_depth": 0,
+                "request_budget": 10,
+                "enabled": True,
+            },
+        )
+        assert r.status_code == 200
+        run_http = client.post(
+            "/api/v1/web-intel/crawl/retry_http_fixture", json={"engine": "http"}
+        ).json()["run"]
+        assert run_http["pages_fetched"] == 1  # /flaky/retry-once.html recovered on retry
+        assert run_http["pages_blocked"] == 2  # /broken/always-500.html + /gated/login.html
+        assert site.flaky_hits == 2
+        assert site.broken_hits == 3
+        assert site.gated_hits == 1  # NEVER retried
+
+        failures_resp = client.get(f"/api/v1/web-intel/runs/{run_http['run_id']}/failures")
+        assert failures_resp.status_code == 200
+        fdata = failures_resp.json()
+        assert fdata["failure_count"] == 2
+        by_url = {entry["url"]: entry for entry in fdata["failure_logs"]}
+        broken_log = next(v for k, v in by_url.items() if "/broken/always-500.html" in k)
+        assert broken_log["http_status"] == 500
+        assert broken_log["attempts"] == 3
+        assert broken_log["error_type"] == "error"
+        assert broken_log["timestamp"]
+        assert broken_log["message"]
+
+        gated_log = next(v for k, v in by_url.items() if "/gated/login.html" in k)
+        assert gated_log["http_status"] == 403
+        assert gated_log["attempts"] == 1
+        assert gated_log["error_type"] == "captcha_blocked"
+
+        # 2. Scrapy engine: reset counters and verify Scrapy RetryMiddleware handles 503->200, 500->3 attempts, 403->1 attempt
+        site.flaky_hits = 0
+        site.broken_hits = 0
+        site.gated_hits = 0
+        run_scrapy = client.post(
+            "/api/v1/web-intel/crawl/retry_http_fixture",
+            json={"engine": "scrapy"},
+        ).json()["run"]
+        assert run_scrapy["engine"] == "scrapy"
+        assert run_scrapy["pages_fetched"] == 1
+        assert run_scrapy["pages_blocked"] == 2
+        assert site.flaky_hits == 2
+        assert site.broken_hits == 3
+        assert site.gated_hits == 1
+        scrapy_failures = client.get(
+            f"/api/v1/web-intel/runs/{run_scrapy['run_id']}/failures"
+        ).json()
+        assert scrapy_failures["failure_count"] == 2
 
     engine.dispose()

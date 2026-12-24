@@ -2045,6 +2045,7 @@ web_intel_crawl_runs = Table(
     Column("pages_blocked", Integer, nullable=False),
     Column("entities_extracted", Integer, nullable=False),
     Column("error_summary", Text, nullable=True),
+    Column("failure_logs_json", Text, nullable=True),
     Column("started_at", UTCDateTime, nullable=False),
     Column("finished_at", UTCDateTime, nullable=True),
     CheckConstraint("engine IN ('scrapy', 'http', 'playwright')", name="web_intel_run_engine"),

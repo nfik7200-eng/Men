@@ -116,6 +116,7 @@ class BipWebIntelSpider(scrapy.Spider):
                     else "page",
                     "access_override": access_status,
                     "error": str(failure.value),
+                    "attempts": int(req.meta.get("retry_times", 0)) + 1 if req is not None else 1,
                 }
             )
         else:
@@ -134,6 +135,7 @@ class BipWebIntelSpider(scrapy.Spider):
                     else "page",
                     "access_override": "error",
                     "error": str(failure.value),
+                    "attempts": int(req.meta.get("retry_times", 0)) + 1 if req is not None else 1,
                 }
             )
 
@@ -212,6 +214,7 @@ class BipWebIntelSpider(scrapy.Spider):
                 "depth": depth,
                 "source_kind": response.meta.get("source_kind", "page"),
                 "feed_meta": response.meta.get("feed_meta"),
+                "attempts": int(response.meta.get("retry_times", 0)) + 1,
             }
         )
 
@@ -253,7 +256,9 @@ def run_scrapy_config(config_path: str, out_path: str) -> int:
         "CLOSESPIDER_PAGECOUNT": int(cfg.get("request_budget", 25)) + 10,
         "DOWNLOAD_TIMEOUT": float(cfg.get("timeout_s", 15.0)),
         "DOWNLOAD_MAXSIZE": int(cfg.get("max_response_bytes", 2_000_000)),
-        "RETRY_ENABLED": False,
+        "RETRY_ENABLED": True,
+        "RETRY_TIMES": 2,
+        "RETRY_HTTP_CODES": [408, 500, 502, 503, 504, 522, 524],
         "COOKIES_ENABLED": False,
         "HTTPERROR_ALLOW_ALL": True,
         "TELNETCONSOLE_ENABLED": False,

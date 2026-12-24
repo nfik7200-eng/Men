@@ -61,11 +61,26 @@ class WebIntelService:
         self._settings = settings
         self._wi = settings.web_intel
         self._llm = llm_provider
+        self._failure_col_checked = False
         self._allow_private = (
             allow_private_hosts
             if allow_private_hosts is not None
             else (settings.env == Environment.TEST)
         )
+
+    def _ensure_failure_logs_column(self) -> None:
+        if self._failure_col_checked:
+            return
+        with self._engine.begin() as conn:
+            cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(web_intel_crawl_runs)")).all()
+            }
+            if "failure_logs_json" not in cols:
+                conn.execute(
+                    text("ALTER TABLE web_intel_crawl_runs ADD COLUMN failure_logs_json TEXT")
+                )
+        self._failure_col_checked = True
 
     # ------------------------------------------------------------- source registry
 
@@ -193,6 +208,7 @@ class WebIntelService:
         engine_override: str | None = None,
         request_budget_override: int | None = None,
     ) -> dict[str, Any]:
+        self._ensure_failure_logs_column()
         source = self.get_source(source_key)
         if source is None:
             raise KeyError(f"unknown web_intel source: {source_key}")
@@ -218,6 +234,7 @@ class WebIntelService:
                         pages_blocked=0,
                         entities_extracted=0,
                         error_summary=None,
+                        failure_logs_json="[]",
                         started_at=started_at,
                         finished_at=None,
                     )
@@ -231,6 +248,7 @@ class WebIntelService:
         pages_blocked = 0
         entities_extracted = 0
         notes: list[str] = []
+        failure_logs: list[dict[str, Any]] = []
 
         try:
             exec_res = execute_crawl(
@@ -266,6 +284,16 @@ class WebIntelService:
 
                 if access_status != "ok":
                     pages_blocked += 1
+                    failure_logs.append(
+                        {
+                            "timestamp": now.isoformat(),
+                            "url": raw_url,
+                            "error_type": access_status,
+                            "http_status": http_status,
+                            "attempts": int(item.get("attempts") or 1),
+                            "message": str(access_reason or item.get("error") or access_status),
+                        }
+                    )
                     with self._engine.begin() as conn:
                         existing = conn.execute(
                             select(schema.web_intel_documents.c.id).where(
@@ -513,6 +541,7 @@ class WebIntelService:
                         pages_blocked=pages_blocked,
                         entities_extracted=entities_extracted,
                         error_summary="; ".join(notes) if notes else None,
+                        failure_logs_json=json.dumps(failure_logs),
                         finished_at=finished_at,
                     )
                 )
@@ -532,6 +561,8 @@ class WebIntelService:
                 "pages_blocked": pages_blocked,
                 "entities_extracted": entities_extracted,
                 "notes": notes,
+                "failure_count": len(failure_logs),
+                "failure_logs": failure_logs,
                 "started_at": started_at.isoformat(),
                 "finished_at": finished_at.isoformat(),
             }
@@ -552,6 +583,7 @@ class WebIntelService:
     # ------------------------------------------------------------- query & search
 
     def list_runs(self, *, source_key: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        self._ensure_failure_logs_column()
         r = schema.web_intel_crawl_runs
         s = schema.web_intel_sources
         stmt = (
@@ -576,11 +608,32 @@ class WebIntelService:
                 "pages_blocked": row.pages_blocked,
                 "entities_extracted": row.entities_extracted,
                 "error_summary": row.error_summary,
+                "failure_logs": json.loads(row.failure_logs_json) if row.failure_logs_json else [],
                 "started_at": row.started_at.isoformat() if row.started_at else None,
                 "finished_at": row.finished_at.isoformat() if row.finished_at else None,
             }
             for row in rows
         ]
+
+    def get_run_failures(self, run_id: int) -> dict[str, Any] | None:
+        self._ensure_failure_logs_column()
+        r = schema.web_intel_crawl_runs
+        s = schema.web_intel_sources
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                select(r, s.c.source_key).join(s, r.c.source_id == s.c.id).where(r.c.id == run_id)
+            ).first()
+        if row is None:
+            return None
+        logs = json.loads(row.failure_logs_json) if row.failure_logs_json else []
+        return {
+            "run_id": row.id,
+            "source_key": row.source_key,
+            "engine": row.engine,
+            "status": row.status,
+            "failure_count": len(logs),
+            "failure_logs": logs,
+        }
 
     def search_documents(
         self,

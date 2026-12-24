@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-232 routes in 22 groups.
+248 routes in 23 groups.
 
 ### auth
 
@@ -552,10 +552,13 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 |---|---|---|---|
 | POST | `/api/v1/intel/forensics/clusters` | viewer | Forensics Clusters: Trace funding clusters, peel chains, and optional wash-trading loops. |
 | POST | `/api/v1/intel/forensics/rug-risk` | viewer | Forensics Rug Risk: Compute an explainable 0-100 rug-pull / liquidity-drain risk assessment. |
+| GET | `/api/v1/intel/high-volume-traces` | viewer | List High Volume Traces: Return persisted high-volume wallet classifications, source traces, and clusters. |
+| POST | `/api/v1/intel/high-volume-traces/run` | admin | Run High Volume Watchlist Traces: Run bounded bot-vs-exchange classification and source-wallet tracing on high-volume watchlist EOAs. |
 | GET | `/api/v1/intel/investor/theses` | viewer | List Theses: List persisted investment theses along with win-rate summary statistics. |
 | POST | `/api/v1/intel/investor/theses` | analyst | Create Thesis: Create a new persisted investment thesis. |
 | PATCH | `/api/v1/intel/investor/theses/{thesis_id}` | analyst | Update Thesis: Update or close an existing investment thesis. |
 | POST | `/api/v1/intel/investor/tokenomics` | viewer | Investor Tokenomics: Analyze circulating float, FDV/MCap, 12m dilution overhang, TVL/FDV, and revenue yield. |
+| POST | `/api/v1/intel/trace-source` | admin | Trace Source Wallet: Classify a high-volume wallet (bot vs exchange) and trace backward to its source wallet. |
 | POST | `/api/v1/intel/trader/flow` | viewer | Trader Flow: Analyze smart-money accumulation vs distribution, whale divergence, and DEX slippage. |
 | POST | `/api/v1/intel/trader/position-size` | viewer | Trader Position Size: Calculate fractional-Kelly position sizing capped by risk % and DEX liquidity. |
 | GET | `/api/v1/intel/trader/setups` | viewer | List Setups: List persisted trade setups along with R-multiple expectancy metrics. |
@@ -573,6 +576,18 @@ Body (`*` required): `transfers`: list of TransferIn; `swaps`: list of SwapIn; `
 <details><summary><code>POST /api/v1/intel/forensics/rug-risk</code></summary>
 
 Body (`*` required): `symbol`: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `mint_authority_active`: boolean; `freeze_authority_active`: boolean; `top10_holder_pct`: number (>=0.0, <=100.0); `lp_locked_or_burned_pct`: number (>=0.0, <=100.0); `liquidity_drain_velocity_pct_per_hr`: number (>=0.0, <=1000.0); `wash_trade_ratio`: number (>=0.0, <=1.0); `insider_cluster_count`: integer (>=0.0, <=1000.0); `contract_unverified`: boolean; `sell_tax_pct`: number (>=0.0, <=100.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/high-volume-traces</code></summary>
+
+Parameters: `chain` (query): string (len>=1, len<=32); `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/high-volume-traces/run</code></summary>
+
+Body (`*` required): `chain`: string (len>=1, len<=32); `min_tx_count`: integer (>=0.0, <=100000000.0); `max_wallets`: integer (>=1.0, <=50.0); `max_hops`: integer (>=1.0, <=6.0); `persist`: boolean; `use_external`: boolean; `only_untraced`: boolean
 
 </details>
 
@@ -599,6 +614,12 @@ Body (`*` required): `entry_thesis`: null or string (len>=3, len<=4000); `invali
 <details><summary><code>POST /api/v1/intel/investor/tokenomics</code></summary>
 
 Body (`*` required): `symbol` *: string (len>=1, len<=32); `circulating_supply` *: number; `total_supply` *: number; `price_usd` *: number; `unlock_12m_tokens`: number (>=0.0); `tvl_usd`: number (>=0.0); `annualized_revenue_usd`: number (>=0.0); `treasury_runway_months`: null or number (>=0.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trace-source</code></summary>
+
+Body (`*` required): `chain`: string (len>=1, len<=32); `address` *: string (len>=1, len<=100); `max_hops`: integer (>=1.0, <=6.0); `persist`: boolean; `use_external`: boolean
 
 </details>
 
@@ -1012,6 +1033,9 @@ Parameters: `investigation_id` (path, required): integer (>=1); `run_id` (path, 
 | GET | `/api/v1/ml/taxonomy` | viewer | Get Taxonomy |
 | GET | `/api/v1/ml/training-runs` | viewer | Training Runs |
 | POST | `/api/v1/ml/training-runs` | admin | Start Training: Train synchronously (small CPU models). One training run at a time. |
+| GET | `/api/v1/ml/unseen/evaluations` | viewer | Unseen Ml Evaluations: Return persisted strict unseen-entity & temporal holdout ML evaluation reports. |
+| GET | `/api/v1/ml/unseen/roles` | viewer | Unseen Ml Roles: Return the documented role catalog for Men/BIP's 5-role Unseen ML Intelligence Suite. |
+| POST | `/api/v1/ml/unseen/train` | admin | Unseen Ml Train: Run the 5-role Unseen ML Intelligence Suite on persisted RPC + non-RPC data. |
 
 <details><summary><code>GET /api/v1/ml/classifications/{chain}/{address}</code></summary>
 
@@ -1096,6 +1120,18 @@ Parameters: `limit` (query): integer (>=1, <=100)
 <details><summary><code>POST /api/v1/ml/training-runs</code></summary>
 
 Body (`*` required): `chain` *: `ethereum` | `solana`; `source`: `stored_labels` | `synthetic`; `seed`: integer (>=0.0, <=2147483648.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/ml/unseen/evaluations</code></summary>
+
+Parameters: `limit` (query): integer (>=1, <=100)
+
+</details>
+
+<details><summary><code>POST /api/v1/ml/unseen/train</code></summary>
+
+Parameters: `chain` (query): string
 
 </details>
 
@@ -1514,5 +1550,82 @@ Parameters: `watchlist_id` (path, required): integer (>=1, <=9007199254740992); 
 <details><summary><code>GET /api/v1/web/items</code></summary>
 
 Parameters: `feed` (query): null or string (len<=500); `limit` (query): integer (>=1, <=200); `offset` (query): integer (>=0, <=100000)
+
+</details>
+
+### web-intel
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/web-intel/correlate/{chain}/{address}` | viewer | Correlate Web Intel Address: Correlate an Ethereum or Solana address with unverified web intelligence mentions & BIP tables. |
+| POST | `/api/v1/web-intel/crawl/{source_key}` | admin | Trigger Web Intel Crawl: Trigger a bounded, robots.txt-compliant crawl run for a configured source. |
+| GET | `/api/v1/web-intel/documents` | viewer | Search Web Intel Documents: Search historical web intelligence documents (FTS5 full-text + filters). |
+| GET | `/api/v1/web-intel/documents/{document_id}` | viewer | Get Web Intel Document: Return a single document with full metadata, tables, versions/diffs, and unverified entities. |
+| GET | `/api/v1/web-intel/entities` | viewer | List Web Intel Entities: Query extracted Ethereum/Solana addresses, contracts, tx hashes, and protocol names. |
+| GET | `/api/v1/web-intel/runs` | viewer | List Web Intel Runs: List recent web intelligence crawl runs and compliance/budget counters. |
+| GET | `/api/v1/web-intel/runs/{run_id}/failures` | viewer | Get Web Intel Run Failures: Return structured per-URL failure logs and retry attempt counts for a crawl run. |
+| GET | `/api/v1/web-intel/sources` | viewer | List Web Intel Sources: List registered public web intelligence sources. |
+| POST | `/api/v1/web-intel/sources` | admin | Upsert Web Intel Source: Create or update a configurable web intelligence source. |
+| PATCH | `/api/v1/web-intel/sources/{source_key}` | admin | Patch Web Intel Source: Update fields on an existing web intelligence source. |
+
+<details><summary><code>GET /api/v1/web-intel/correlate/{chain}/{address}</code></summary>
+
+Parameters: `chain` (path, required): `ethereum` | `solana`; `address` (path, required): string (len>=20, len<=100)
+
+</details>
+
+<details><summary><code>POST /api/v1/web-intel/crawl/{source_key}</code></summary>
+
+Parameters: `source_key` (path, required): string (len>=2, len<=100)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/documents</code></summary>
+
+Parameters: `q` (query): null or string; `source_key` (query): null or string; `category` (query): null or string; `access_status` (query): null or string; `entity_value` (query): null or string; `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/documents/{document_id}</code></summary>
+
+Parameters: `document_id` (path, required): integer (>=1)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/entities</code></summary>
+
+Parameters: `chain` (query): null or string; `entity_type` (query): null or string; `verification_status` (query): null or string; `on_watchlist` (query): boolean or null; `correlated_only` (query): boolean; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/runs</code></summary>
+
+Parameters: `source_key` (query): null or string; `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/runs/{run_id}/failures</code></summary>
+
+Parameters: `run_id` (path, required): integer (>=1)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/sources</code></summary>
+
+Parameters: `enabled_only` (query): boolean
+
+</details>
+
+<details><summary><code>POST /api/v1/web-intel/sources</code></summary>
+
+Body (`*` required): `source_key` *: string (len>=2, len<=100); `name` *: string (len>=1, len<=200); `category`: `docs` | `security_advisory` | `incident_report` | `feed` | `general`; `base_url` *: string (len>=8, len<=1000); `seed_urls`: list of string; `feed_urls`: list of string; `sitemap_urls`: list of string; `allowed_domains`: list of string; `allow_patterns`: list of string; `deny_patterns`: list of string; `selectors`: object; `render_mode`: `scrapy` | `http` | `playwright`; `respect_robots_txt`: boolean; `rate_limit_rps`: number (<=5.0); `max_depth`: integer (>=0.0, <=5.0); `request_budget`: integer (>=1.0, <=200.0); `schedule_minutes`: integer (>=15.0, <=10080.0); `enabled`: boolean
+
+</details>
+
+<details><summary><code>PATCH /api/v1/web-intel/sources/{source_key}</code></summary>
+
+Parameters: `source_key` (path, required): string (len>=2, len<=100)
+
+Body (`*` required): `name`: null or string (len>=1, len<=200); `category`: `docs` | `security_advisory` | `incident_report` | `feed` | `general` or null; `base_url`: null or string (len>=8, len<=1000); `seed_urls`: list of string or null; `feed_urls`: list of string or null; `sitemap_urls`: list of string or null; `allowed_domains`: list of string or null; `allow_patterns`: list of string or null; `deny_patterns`: list of string or null; `selectors`: null or object; `render_mode`: `scrapy` | `http` | `playwright` or null; `respect_robots_txt`: boolean or null; `rate_limit_rps`: null or number (<=5.0); `max_depth`: integer (>=0.0, <=5.0) or null; `request_budget`: integer (>=1.0, <=200.0) or null; `schedule_minutes`: integer (>=15.0, <=10080.0) or null; `enabled`: boolean or null
 
 </details>

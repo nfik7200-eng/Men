@@ -147,6 +147,19 @@ def list_web_intel_runs(
     return {"count": len(runs), "runs": runs}
 
 
+@router.get("/runs/{run_id}/failures")
+def get_web_intel_run_failures(
+    run_id: Annotated[int, PathParam(ge=1)],
+    ctx: Context,
+) -> Any:
+    """Return structured per-URL failure logs and retry attempt counts for a crawl run."""
+    svc = _service(ctx)
+    data = svc.get_run_failures(run_id)
+    if data is None:
+        return error_response(404, "run_not_found", f"unknown crawl run: {run_id}")
+    return data
+
+
 @router.get("/documents")
 def search_web_intel_documents(
     ctx: Context,

@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -32,6 +33,49 @@ class CrawlExecutionResult:
     engine_used: str
     items: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+_TRANSIENT_HTTP_CODES = frozenset({408, 500, 502, 503, 504, 522, 524})
+
+
+def _fetch_http_with_retry(
+    url: str,
+    *,
+    user_agent: str,
+    timeout_s: float,
+    max_bytes: int,
+    max_retries: int = 2,
+    backoff_base_s: float = 0.2,
+) -> tuple[int | None, str | None, dict[str, str], str, str | None, int]:
+    """Fetch URL with bounded exponential backoff on transient 5xx/network errors.
+
+    NEVER retries 401/403/404/429 or access-restricted/CAPTCHA responses.
+    """
+    last_result: tuple[int | None, str | None, dict[str, str], str, str | None] = (
+        None,
+        None,
+        {},
+        "",
+        "no_attempt",
+    )
+    attempts = 0
+    for attempt in range(max_retries + 1):
+        attempts = attempt + 1
+        status, ctype, headers, body, err = _fetch_http_once(
+            url,
+            user_agent=user_agent,
+            timeout_s=timeout_s,
+            max_bytes=max_bytes,
+        )
+        last_result = (status, ctype, headers, body, err)
+        should_retry = attempt < max_retries and (
+            (status is not None and status in _TRANSIENT_HTTP_CODES)
+            or (status is None and err is not None)
+        )
+        if not should_retry:
+            break
+        time.sleep(backoff_base_s * (2**attempt))
+    return (*last_result, attempts)
 
 
 def _fetch_http_once(
@@ -182,6 +226,7 @@ def run_http_crawl(
         headers: dict[str, str] = {}
         body = ""
         err: str | None = None
+        attempts = 1
 
         if use_playwright:
             rr = render_with_playwright(
@@ -199,18 +244,20 @@ def run_http_crawl(
                 if not pw_fallback_recorded and rr.fallback_reason:
                     notes.append(f"playwright_fallback:{rr.fallback_reason}")
                     pw_fallback_recorded = True
-                status, ctype, headers, body, err = _fetch_http_once(
+                status, ctype, headers, body, err, attempts = _fetch_http_with_retry(
                     url,
                     user_agent=user_agent,
                     timeout_s=settings.request_timeout_s,
                     max_bytes=settings.max_response_bytes,
+                    backoff_base_s=0.1 if allow_private_hosts else 1.0,
                 )
         else:
-            status, ctype, headers, body, err = _fetch_http_once(
+            status, ctype, headers, body, err, attempts = _fetch_http_with_retry(
                 url,
                 user_agent=user_agent,
                 timeout_s=settings.request_timeout_s,
                 max_bytes=settings.max_response_bytes,
+                backoff_base_s=0.1 if allow_private_hosts else 1.0,
             )
 
         items.append(
@@ -226,6 +273,7 @@ def run_http_crawl(
                 "source_kind": kind,
                 "feed_meta": feed_meta,
                 "error": err,
+                "attempts": attempts,
             }
         )
 
