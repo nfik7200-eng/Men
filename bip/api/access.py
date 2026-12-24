@@ -1,6 +1,7 @@
 """Who may call what. One table, fail-closed.
 
-* Public: health and the login/status endpoints. Nothing else answers without a session.
+* Public: health, the login/status endpoints and the one-time first-administrator bootstrap
+  (guarded by a code in an owner-only server file). Nothing else answers without a session.
 * ``viewer``: every read.
 * ``analyst``: changes to BIP's own analysis data (watchlists, cases, findings, labels, signals,
   alerts, discovery and AI research over stored data).
@@ -15,17 +16,35 @@ import re
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
-PUBLIC_PATHS = frozenset({"/health", "/auth/login", "/auth/status"})
+PUBLIC_PATHS = frozenset({"/health", "/auth/login", "/auth/status", "/auth/bootstrap"})
 """Relative to the API prefix."""
 
 SELF_SERVICE = frozenset({"/auth/logout", "/auth/password", "/auth/me"})
 """Any signed-in user, whatever the method."""
 
-ADMIN_ANY = re.compile(r"^/(users|audit)(/|$)")
+ADMIN_ANY = re.compile(r"^/(users|audit|setup)(/|$)")
+"""Admin for every method. ``/setup`` reads too: they reveal which credentials are configured."""
+
+ADMIN_WRITE = re.compile(r"^/alerts/channels/")
+"""Mutating routes under an analyst prefix that contact an external service (Telegram test)."""
+
+VIEWER_COMPUTE = tuple(
+    re.compile(p)
+    for p in (
+        r"^/intel/forensics/rug-risk$",
+        r"^/intel/forensics/clusters$",
+        r"^/intel/investor/tokenomics$",
+        r"^/intel/trader/position-size$",
+        r"^/intel/trader/flow$",
+    )
+)
+"""Stateless analytical POST routes over caller-supplied inputs (no state mutation)."""
 
 ANALYST_WRITE = tuple(
     re.compile(p)
     for p in (
+        r"^/intel/investor/theses(/|$)",
+        r"^/intel/trader/setups(/|$)",
         r"^/watchlists(/|$)",
         r"^/investigations(/|$)",
         r"^/intelligence/analyze/",
@@ -61,6 +80,10 @@ def required_role(method: str, path: str) -> str | None:
     if ADMIN_ANY.match(path):
         return "admin"
     if method.upper() in SAFE_METHODS:
+        return "viewer"
+    if ADMIN_WRITE.match(path):
+        return "admin"
+    if method.upper() == "POST" and any(p.match(path) for p in VIEWER_COMPUTE):
         return "viewer"
     if any(p.match(path) for p in ANALYST_WRITE):
         return "analyst"

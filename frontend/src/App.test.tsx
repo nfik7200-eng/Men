@@ -21,7 +21,7 @@ describe("BIP dashboard", () => {
     expect(screen.getByText("No findings recorded")).toBeInTheDocument();
     expect(screen.getByText("No activity yet")).toBeInTheDocument();
     expect(screen.getAllByText("Adapter ready, not connected")).toHaveLength(2);
-    expect(screen.getByText("0 / 10")).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "Providers by state" })).getByRole("row", { name: "Healthy 0" })).toBeInTheDocument();
     expect(screen.getAllByText("Not retrieved")).toHaveLength(2);
   });
 
@@ -55,7 +55,8 @@ describe("BIP dashboard", () => {
       expect(screen.getByRole("heading", { level: 1, name: item.heading })).toBeInTheDocument();
       expect(document.title).toBe(`${item.heading} · BIP`);
     }
-  });
+    // One click and render per navigation entry (29 pages): the default 5 s timed out under load.
+  }, 20_000);
 
   it("shows no research lead when the backend has none (nothing invented)", async () => {
     installFakeBackend();
@@ -121,12 +122,13 @@ describe("BIP dashboard", () => {
     const user = userEvent.setup();
     installFakeBackend();
     renderAt("/providers");
-    expect(await screen.findByText("Untested")).toBeInTheDocument();
-    expect(screen.getByText("Adapter, not configured")).toBeInTheDocument();
+    const registry = await screen.findByRole("table", { name: "Provider registry" });
+    expect(within(registry).getByText("Untested")).toBeInTheDocument();
+    expect(within(registry).getByText("Adapter, not configured")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Health check" })).toHaveLength(1); // unconfigured: no button
     await user.click(screen.getByRole("button", { name: "Health check" }));
     expect(await screen.findByText("Check passed")).toBeInTheDocument();
-    expect(await screen.findByText("Healthy")).toBeInTheDocument();
+    expect(await within(registry).findByText("Healthy")).toBeInTheDocument();
   });
 
   it("fetches the latest block on demand", async () => {
@@ -159,16 +161,21 @@ describe("BIP dashboard", () => {
     expect(screen.getByText("unknown")).toBeInTheDocument(); // null block time is not fabricated
   });
 
-  it("groups the navigation into Monitor, Explore, Intelligence and Cases", () => {
+  it("groups the navigation into six labelled groups of at most five links", () => {
     installFakeBackend();
     renderAt("/");
     const nav = screen.getByRole("navigation", { name: "Main" });
-    expect(NAV_GROUPS.map((g) => g.label)).toEqual(["Monitor", "Explore", "Intelligence", "Cases", ""]);
-    for (const name of ["Monitor", "Explore", "Intelligence", "Cases"]) {
+    const labels = ["Monitor", "Explore", "Intelligence", "Cases", "Data", "Admin"];
+    expect(NAV_GROUPS.map((g) => g.label)).toEqual(labels);
+    for (const g of NAV_GROUPS) expect(g.items.length).toBeLessThanOrEqual(5);
+    // Every route that existed before the regrouping is still reachable.
+    const routes = ["/", "/alerts", "/attribution", "/cases", "/chains", "/clusters", "/coverage", "/curation", "/explorer", "/flows", "/graph", "/investigations", "/models", "/opportunities", "/providers", "/research", "/settings", "/setup", "/signals", "/sources", "/strategies", "/system", "/wallets", "/watchlists", "/web"];
+    expect(NAV.map((n) => n.to).sort()).toEqual(routes);
+    for (const name of labels) {
       expect(within(nav).getByText(name)).toBeInTheDocument();
     }
     const monitor = within(nav).getByRole("list", { name: "Monitor" });
-    expect(within(monitor).getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Chains", "Providers"]);
+    expect(within(monitor).getAllByRole("link").map((a) => a.textContent)).toEqual(["Overview", "Alerts", "Chains", "Providers", "Coverage"]);
     expect(within(nav).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   });
 

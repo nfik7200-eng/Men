@@ -58,6 +58,17 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Verified SQLite online backup, then keep the newest few.",
             )
         )
+    dispatcher = ctx.dispatcher
+    if dispatcher is not None:
+        jobs.append(
+            Job(
+                "alert_delivery",
+                timedelta(minutes=ctx.settings.alerts.delivery_interval_minutes),
+                lambda: str(dispatcher.dispatch()),
+                "Send queued alerts to Telegram. CONTACTS TELEGRAM.",
+                contacts_providers=True,
+            )
+        )
     if w.watchlist_refresh_enabled:
         jobs.append(
             Job(
@@ -108,6 +119,67 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Bounded relationship expansion from seeds BIP chose. Local database only.",
             )
         )
+    if w.prices_enabled:
+        jobs.append(
+            Job(
+                "price_refresh",
+                timedelta(minutes=w.prices_interval_minutes),
+                lambda: _prices(ctx),
+                "Refresh native and configured token prices from CoinGecko. CONTACTS COINGECKO.",
+                contacts_providers=True,
+            )
+        )
+    if w.dune_enabled and ctx.settings.sources.dune_query_ids:
+        jobs.append(
+            Job(
+                "dune_refresh",
+                timedelta(minutes=w.dune_interval_minutes),
+                lambda: _dune(ctx),
+                "Fetch the latest results of the configured Dune queries. CONTACTS DUNE (paid).",
+                contacts_providers=True,
+            )
+        )
+    if w.lake_export_enabled:
+        jobs.append(
+            Job(
+                "lake_export",
+                timedelta(minutes=w.lake_export_interval_minutes),
+                lambda: _lake_export(ctx),
+                "Copy newly stored transactions and transfers into Silver Parquet partitions. "
+                "Local files only.",
+            )
+        )
+    if w.web_intel_enabled:
+        jobs.append(
+            Job(
+                "web_intel_crawl",
+                timedelta(minutes=w.web_intel_interval_minutes),
+                lambda: _web_intel_crawl(ctx),
+                "Crawl due Web Intelligence sources (robots.txt + rate-limited, separate from RPC). CONTACTS EXTERNAL SITES.",
+                contacts_providers=True,
+            )
+        )
+    if w.web_feeds_enabled and ctx.settings.web.feeds:
+        jobs.append(
+            Job(
+                "web_feeds",
+                timedelta(minutes=w.web_feeds_interval_minutes),
+                lambda: _web_feeds(ctx),
+                "Fetch the configured RSS/Atom feeds (robots.txt honoured, per-domain rate). "
+                "CONTACTS EXTERNAL SITES.",
+                contacts_providers=True,
+            )
+        )
+    if ctx.settings.ml.continuous_training_enabled:
+        jobs.append(
+            Job(
+                "ml_continuous_training",
+                timedelta(hours=ctx.settings.ml.continuous_interval_hours),
+                lambda: _continuous_training(ctx),
+                "Retrain a challenger wallet classifier when enough new reviewed labels exist and "
+                "promote it only if it is not worse than the served model. Local database only.",
+            )
+        )
     # Historical work is registered after the live collectors, so on a shared tick the live
     # jobs run first; backfill and recovery also wait while live is running or behind.
     for chain, enabled in (
@@ -138,7 +210,144 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                     contacts_providers=True,
                 )
             )
+    if w.auto_promote_enabled:
+        jobs.append(
+            Job(
+                "auto_promote",
+                timedelta(minutes=w.auto_promote_interval_minutes),
+                lambda: _auto_promote(ctx),
+                "Promote high-confidence open signals into the autonomous watchlist. Local database only.",
+            )
+        )
+    if w.auto_research_enabled:
+        jobs.append(
+            Job(
+                "auto_research",
+                timedelta(minutes=w.auto_research_interval_minutes),
+                lambda: _auto_research(ctx),
+                "Run bounded local-AI/deterministic research on top unresearched signals.",
+            )
+        )
+    if w.provider_health_enabled:
+        jobs.append(
+            Job(
+                "provider_health",
+                timedelta(minutes=w.provider_health_interval_minutes),
+                lambda: _provider_health(ctx),
+                "Probe configured RPC providers for identity and head health. CONTACTS PROVIDERS.",
+                contacts_providers=True,
+            )
+        )
+    if w.freshness_watchdog_enabled:
+        jobs.append(
+            Job(
+                "freshness_watchdog",
+                timedelta(minutes=w.freshness_watchdog_interval_minutes),
+                lambda: _freshness_watchdog(ctx),
+                "Check chain data freshness and raise deduplicated alerts when stale. Local database only.",
+            )
+        )
+    if w.gap_backfill_enabled:
+        jobs.append(
+            Job(
+                "ethereum_gap_backfill",
+                timedelta(minutes=w.gap_backfill_interval_minutes),
+                lambda: _gap_backfill(ctx, 'ethereum'),
+                "Low-priority spare-budget fill of recorded Ethereum block gaps. CONTACTS PROVIDERS.",
+                contacts_providers=True,
+            )
+        )
+    if w.extra_evm_scan_enabled:
+        for extra_chain in w.extra_evm_chains:
+            jobs.append(
+                Job(
+                    f"{extra_chain}_scan",
+                    timedelta(minutes=w.collector_interval_minutes),
+                    lambda c=extra_chain: _extra_evm_scan(ctx, c),
+                    f"Bounded finalized {extra_chain} block scan with jump-to-head lag protection. CONTACTS PROVIDERS.",
+                    contacts_providers=True,
+                )
+            )
+    if w.worthy_wallets_enabled:
+        jobs.append(
+            Job(
+                "worthy_wallets_refresh",
+                timedelta(minutes=w.worthy_wallets_interval_minutes),
+                lambda: _worthy_wallets_refresh(ctx),
+                "Qualify worthy smart-money wallets (excluding CEX/DEX/MEV/wash/rug noise) and refresh opportunity leads.",
+            )
+        )
+    if w.free_data_enrichment_enabled:
+        jobs.append(
+            Job(
+                "free_data_enrichment",
+                timedelta(minutes=w.free_data_enrichment_interval_minutes),
+                lambda: _free_data_enrichment(ctx),
+                "Fetch and persist zero-key non-RPC blockchain data (Ethplorer, Sourcify, GoPlus, "
+                "DefiLlama, GeckoTerminal, DexScreener, RugCheck) into SQLite for unseen ML training.",
+                contacts_providers=True,
+            )
+        )
+    if w.catalyst_brief_enabled:
+        jobs.append(
+            Job(
+                "catalyst_brief",
+                timedelta(minutes=w.catalyst_brief_interval_minutes),
+                lambda: _catalyst_brief(ctx),
+                "Correlate zero-key off-chain catalysts with on-chain signals via local Ollama.",
+            )
+        )
     return jobs
+
+
+def _prices(ctx: AppContext) -> str:
+    from bip.sources.client import SourceError
+
+    if ctx.sources is None:
+        return "skipped: sources are not set up"
+    try:
+        out = ctx.sources.refresh_prices(tuple(ctx.settings.enabled_chains))
+    except SourceError as exc:
+        return f"failed: {exc.code}"
+    return f"{out['stored']} price(s) stored, {out['missing']} missing"
+
+
+def _dune(ctx: AppContext) -> str:
+    if ctx.sources is None:
+        return "skipped: sources are not set up"
+    out = ctx.sources.refresh_dune()["queries"]
+    return (
+        ", ".join(f"{q['query_id']}: {'ok' if q['ok'] else 'failed'}" for q in out) or "no queries"
+    )
+
+
+def _lake_export(ctx: AppContext) -> str:
+    from bip.storage.lake.runtime import lake_runtime
+
+    if not lake_runtime().available:
+        return "skipped: pyarrow and duckdb are not installed"
+    from bip.storage.lake.export import LakeExportBusyError, LakeExporter
+    from bip.storage.paths import StorageRoot
+
+    exporter = LakeExporter(ctx.repo, StorageRoot(ctx.settings.resolved_data_root), ctx.disk_guard)
+    try:
+        out = exporter.run()
+    except LakeExportBusyError:
+        return "skipped: an export is in progress"
+    return ", ".join(f"{d['dataset']}: +{d['rows']}" for d in out["datasets"])
+
+
+def _web_feeds(ctx: AppContext) -> str:
+    from bip.web.service import FeedBusyError
+
+    if ctx.web is None:
+        return "skipped: web feeds are not configured"
+    try:
+        result = ctx.web.refresh()
+    except FeedBusyError:
+        return "skipped: a feed refresh is in progress"
+    parts = [f"{f['outcome']} (+{f['new_items']})" for f in result["feeds"]]
+    return f"{len(parts)} feed(s): " + ", ".join(parts)
 
 
 def _memory(ctx: AppContext) -> str:
@@ -159,6 +368,55 @@ def _memory(ctx: AppContext) -> str:
             f"{chain}: {r['entities_touched']} entities, {r['facts_new']} new, "
             f"{r['facts_changed']} changed facts"
         )
+    return "; ".join(parts)
+
+
+def _continuous_training(ctx: AppContext) -> str:
+    from bip.ml.continuous import ContinuousTraining
+    from bip.ml.runtime import MLUnavailableError
+
+    run = ContinuousTraining(ctx.repo, ctx.settings, ctx.trainer, ctx.classifier, ctx.ranking)
+    chains = [c for c in ("ethereum", "solana") if c in ctx.settings.enabled_chains]
+    parts: list[str] = []
+    # the same locks as the manual training and ranking routes
+    if not ctx.train_lock.acquire(blocking=False):
+        return "skipped: a training run is in progress"
+    try:
+        for chain in chains:
+            try:  # one chain failing must not stop the other
+                parts.append(f"{chain}: {run.run_wallet(chain)['decision']}")
+            except MLUnavailableError:
+                return "skipped: the ML runtime is not installed"
+            except Exception as exc:  # noqa: BLE001 - reported in the job detail
+                parts.append(f"{chain}: failed ({type(exc).__name__})")
+    finally:
+        ctx.train_lock.release()
+    if ctx.analysis_lock.acquire(blocking=False):
+        try:
+            decisions = run.run_ranking(chains)
+            parts.append(f"ranking: {', '.join(d['decision'] for d in decisions)}")
+        finally:
+            ctx.analysis_lock.release()
+    else:
+        parts.append("ranking: skipped (an analysis is running)")
+    # 5-role Unseen ML Suite: local data only, ~1 minute, artifacts overwritten in place.
+    if not ctx.train_lock.acquire(blocking=False):
+        parts.append("unseen_suite: skipped (a training run is in progress)")
+    else:
+        try:
+            from bip.ml.unseen_trainer import UnseenMLSuite
+
+            suite = UnseenMLSuite(ctx.repo, ctx.settings).train_all("ethereum")
+            statuses = [str(r.get("status")) for r in suite["roles"].values()]
+            parts.append(
+                f"unseen_suite: {statuses.count('trained')}/{len(statuses)} role(s) trained"
+            )
+        except MLUnavailableError:
+            parts.append("unseen_suite: skipped (the ML runtime is not installed)")
+        except Exception as exc:  # noqa: BLE001 - reported in the job detail
+            parts.append(f"unseen_suite: failed ({type(exc).__name__})")
+        finally:
+            ctx.train_lock.release()
     return "; ".join(parts)
 
 
@@ -341,3 +599,139 @@ def _refresh(ctx: AppContext) -> str:
     finally:
         ctx.ingest_lock.release()
     return f"{len(outcomes)} wallet(s): {', '.join(outcomes) or 'none on any watchlist'}"
+
+
+def _auto_promote(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_auto_promote
+
+    r = run_auto_promote(ctx)
+    if r.get("skipped_cap"):
+        return f"skipped: watchlist at cap ({r['total_entries']} entries)"
+    return (
+        f"promoted {r['promoted']}, skipped_existing {r['skipped_existing']}, "
+        f"total_entries {r['total_entries']}"
+    )
+
+
+def _auto_research(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_auto_research
+
+    r = run_auto_research(ctx)
+    mode = "llm" if r["use_llm"] else "deterministic"
+    suffix = " (busy)" if r["busy"] else ""
+    return (
+        f"{mode}: started {r['started']}, completed {r['completed']}, "
+        f"cooldown {r['skipped_cooldown']}{suffix}"
+    )
+
+
+def _provider_health(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_provider_health
+
+    r = run_provider_health(ctx)
+    return (
+        f"checked {r['checked']}: {r['healthy']} healthy, "
+        f"{r['failed']} failed, {r['skipped']} skipped"
+    )
+
+
+def _freshness_watchdog(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_freshness_watchdog
+
+    r = run_freshness_watchdog(ctx)
+    stale = ", ".join(r["stale_chains"]) or "none"
+    return (
+        f"checked {r['checked_chains']} chain(s), stale: {stale}, "
+        f"alerts_created: {r['alerts_created']}"
+    )
+
+
+def _gap_backfill(ctx: AppContext, chain: str = 'ethereum') -> str:
+    from bip.ingest.gap_backfill import LowPriorityGapBackfill
+
+    w = ctx.settings.workers
+    worker = LowPriorityGapBackfill(
+        ctx.router,
+        ctx.repo,
+        ctx.settings,
+        chain=chain,
+        max_blocks_per_run=w.gap_backfill_max_blocks_per_run,
+        max_rpc_calls_per_run=w.gap_backfill_max_rpc_calls_per_run,
+        min_spare_budget_ratio=w.gap_backfill_min_spare_budget_ratio,
+    )
+    return worker.run().summary()
+
+
+def _extra_evm_scan(ctx: AppContext, chain: str) -> str:
+    from bip.ingest.collector import ChainCollector
+
+    res = ChainCollector(ctx.router, ctx.repo, ctx.settings, chain=chain).run()
+    return f"{chain}: status={res.get('status')} blocks={res.get('blocks_scanned', 0)}"
+
+
+def _catalyst_brief(ctx: AppContext) -> str:
+    from bip.research.catalyst_brief import CatalystBriefPipeline, OnChainSignalRef
+    from bip.research.llm import build_provider
+    from bip.sources.free_data import FreeDataHub
+
+    hub = FreeDataHub()
+    llm = build_provider(ctx.settings.ai)
+    pipeline = CatalystBriefPipeline(hub, llm)
+    brief = pipeline.generate_brief([])
+    return f"brief model={brief.model_used} catalysts={brief.catalysts_considered} leads={len(brief.correlated_leads)}"
+
+
+def _worthy_wallets_refresh(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_worthy_wallets_refresh
+
+    r = run_worthy_wallets_refresh(ctx)
+    return (
+        f"qualified={r['qualified_wallets']}, excluded={r['excluded_noise']}, "
+        f"promoted={r['promoted']}, opps={r['opportunities_persisted']}"
+    )
+
+
+def _free_data_enrichment(ctx: AppContext) -> str:
+    from bip.sources.free_data_store import FreeDataStore
+
+    store = FreeDataStore(ctx.repo, ctx.settings)
+    mkt = store.ingest_market_and_token_snapshots(max_tokens=16)
+    wal = store.enrich_wallets(
+        chain="ethereum",
+        limit=ctx.settings.workers.free_data_enrichment_wallets_per_run,
+        try_blockscout=False,
+        write_wallet_labels=True,
+    )
+    traced_count = 0
+    try:
+        from bip.intel.source_tracer import SourceWalletTracer
+
+        tracer = SourceWalletTracer(ctx.repo, ctx.settings)
+        tr_res = tracer.trace_watchlist_high_volume(
+            chain="ethereum",
+            min_tx_count=10_000,
+            max_wallets=4,
+            max_hops=3,
+            persist=True,
+            use_external=True,
+            only_untraced=True,
+        )
+        traced_count = int(tr_res.get("high_volume_traced") or 0)
+    except Exception:
+        traced_count = 0
+    pruned = store.prune_old_snapshots()
+    return (
+        f"snapshots={mkt['snapshots']}, token_samples={mkt['token_samples']}, "
+        f"wallets_enriched={wal['enriched']} (contracts={wal['contracts_found']}, eoas={wal['eoas_found']}), "
+        f"high_vol_traced={traced_count}, pruned={pruned['snapshots_pruned']}"
+    )
+
+
+def _web_intel_crawl(ctx: AppContext) -> str:
+    if ctx.web_intel is None:
+        return "skipped: web_intel service unavailable"
+    res = ctx.web_intel.crawl_due_sources(
+        max_sources=ctx.settings.workers.web_intel_sources_per_run,
+    )
+    return f"crawled {res['sources_crawled']} source(s)"
+

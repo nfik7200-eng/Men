@@ -33,7 +33,8 @@ def _length(value: object) -> int:
 class EthereumAdapter(ChainAdapter):
     chain = "ethereum"
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, chain: str = 'ethereum', **kwargs: Any) -> None:
+        self.chain = chain
         super().__init__(*args, **kwargs)
         self.oversize_blocks = []
 

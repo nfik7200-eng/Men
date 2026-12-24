@@ -1,0 +1,98 @@
+# Default curated public sources for BIP Web Intelligence Scraper.
+# All external sources start disabled (enabled = false) so BIP never contacts
+# third-party sites without explicit operator opt-in.
+
+[[sources]]
+source_key = "ethereum_docs"
+name = "Ethereum Developer Documentation"
+category = "docs"
+base_url = "https://ethereum.org"
+seed_urls = ["https://ethereum.org/en/developers/docs/"]
+feed_urls = []
+sitemap_urls = ["https://ethereum.org/sitemap-0.xml"]
+allowed_domains = ["ethereum.org"]
+allow_patterns = ['^https://ethereum.org/en/developers/docs/.*']
+deny_patterns = ['.*.(png|jpg|jpeg|gif|svg|pdf|zip)$']
+render_mode = "scrapy"
+respect_robots_txt = true
+rate_limit_rps = 0.25
+max_depth = 2
+request_budget = 20
+schedule_minutes = 1440
+enabled = false
+
+[[sources]]
+source_key = "solana_docs"
+name = "Solana Official Documentation"
+category = "docs"
+base_url = "https://solana.com"
+seed_urls = ["https://solana.com/docs"]
+feed_urls = []
+sitemap_urls = ["https://solana.com/sitemap.xml"]
+allowed_domains = ["solana.com"]
+allow_patterns = ['^https://solana.com/docs.*']
+deny_patterns = ['.*.(png|jpg|jpeg|gif|svg|pdf|zip)$']
+render_mode = "scrapy"
+respect_robots_txt = true
+rate_limit_rps = 0.25
+max_depth = 2
+request_budget = 20
+schedule_minutes = 1440
+enabled = false
+
+[[sources]]
+source_key = "rekt_news_rss"
+name = "Rekt News Incident Reports"
+category = "incident_report"
+base_url = "https://rekt.news"
+seed_urls = []
+feed_urls = ["https://rekt.news/rss/feed.xml"]
+sitemap_urls = []
+allowed_domains = ["rekt.news"]
+allow_patterns = ['^https://rekt.news/.*']
+deny_patterns = ['.*.(png|jpg|jpeg|gif|svg|pdf|zip)$']
+render_mode = "scrapy"
+respect_robots_txt = true
+rate_limit_rps = 0.25
+max_depth = 1
+request_budget = 15
+schedule_minutes = 360
+enabled = false
+
+[[sources]]
+source_key = "openzeppelin_security"
+name = "OpenZeppelin Security Advisories & Blog"
+category = "security_advisory"
+base_url = "https://blog.openzeppelin.com"
+seed_urls = []
+feed_urls = ["https://blog.openzeppelin.com/rss.xml"]
+sitemap_urls = []
+allowed_domains = ["blog.openzeppelin.com"]
+allow_patterns = ['^https://blog.openzeppelin.com/.*']
+deny_patterns = ['.*.(png|jpg|jpeg|gif|svg|pdf|zip)$']
+render_mode = "scrapy"
+respect_robots_txt = true
+rate_limit_rps = 0.25
+max_depth = 1
+request_budget = 15
+schedule_minutes = 720
+enabled = false
+
+[[sources]]
+source_key = "trail_of_bits_blog"
+name = "Trail of Bits Security Research Feed"
+category = "security_advisory"
+base_url = "https://blog.trailofbits.com"
+seed_urls = []
+feed_urls = ["https://blog.trailofbits.com/index.xml"]
+sitemap_urls = []
+allowed_domains = ["blog.trailofbits.com"]
+allow_patterns = ['^https://blog.trailofbits.com/.*']
+deny_patterns = ['.*.(png|jpg|jpeg|gif|svg|pdf|zip)$']
+render_mode = "scrapy"
+respect_robots_txt = true
+rate_limit_rps = 0.25
+max_depth = 1
+request_budget = 15
+schedule_minutes = 720
+enabled = false

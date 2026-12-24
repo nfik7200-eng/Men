@@ -28,6 +28,7 @@ import hashlib
 import json
 import random
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -41,7 +42,8 @@ from bip.db.types import utcnow
 from bip.intel.dataset import load_wallet
 from bip.ml import rules, runtime, synthetic, taxonomy
 from bip.ml.features import FEATURE_NAMES, FEATURE_VERSION, FeatureVector, extract
-from bip.ml.labels import LabelStore
+from bip.ml.filters import Candidate, run_pipeline
+from bip.ml.labels import TRAINABLE, LabelStore
 
 if TYPE_CHECKING:
     from bip.ml.backend import LabelModel
@@ -64,6 +66,30 @@ class Example:
     rule_hits: frozenset[str] | None = None
     """Labels the deterministic rules assign at the example's as-of time (the rule baseline);
     ``None`` when the rules could not be evaluated for it."""
+
+
+@dataclass
+class Challenger:
+    """A fitted model that is not registered yet: everything :meth:`Trainer.register` needs, plus
+    the test split so a caller can compare it with the model currently served."""
+
+    run_id: int
+    name: str
+    chain: str
+    data_kind: str
+    params: J
+    dataset: J
+    dataset_version: str
+    artifact: J
+    modelled: dict[str, LabelModel]
+    skipped: dict[str, str]
+    evals: list[J]
+    summary: J
+    test_examples: list[Example]
+
+    def test_metrics(self) -> dict[str, J]:
+        """Per-label metrics on the test split."""
+        return {e["label"]: e["metrics"] for e in self.evals if e["split"] == "test"}
 
 
 def _rule_hits(repo: Repository, ds: Any, fv: FeatureVector) -> frozenset[str] | None:
@@ -128,8 +154,6 @@ class Trainer:
         for r in rows:
             key = (r["address"], r["observed_at"])
             if key not in groups:
-                from datetime import datetime
-
                 as_of = datetime.fromisoformat(r["observed_at"])
                 ds = load_wallet(
                     self._repo, chain, r["address"], self._settings.intel.max_records_per_wallet
@@ -141,7 +165,9 @@ class Trainer:
             if lab in ex.labels and ex.labels[lab] != value:
                 ex.conflicts.add(lab)  # sources disagree: the label is dropped, not guessed
             ex.labels[lab] = value
-            ex.statuses[lab] = r["status"]
+            # a weak or inferred label is only in ``training_rows`` because a reviewer accepted
+            # it: that review makes it ``analyst_reviewed``; its source stays the real one
+            ex.statuses[lab] = r["status"] if r["status"] in TRAINABLE else "analyst_reviewed"
             ex.sources[lab] = r["source"]
         out = list(groups.values())
         for ex in out:
@@ -150,9 +176,67 @@ class Trainer:
                     d.pop(lab, None)
         return [ex for ex in out if ex.labels]
 
+    def _filtered(self, examples: list[Example]) -> tuple[list[Example], J]:
+        """Run the training-data filters; keep a label only if its candidate survived and drop
+        examples left with no labels. Label conflicts are already resolved by :meth:`_stored`."""
+        items: list[Candidate] = []
+        by_key: dict[str, tuple[Example, str]] = {}
+        for ex in examples:
+            as_of = _aware(ex.fv.as_of)
+            features = {k: None if v is None else float(v) for k, v in ex.fv.values.items()}
+            for lab, value in ex.labels.items():
+                key = f"{ex.fv.address}|{as_of.isoformat()}|{lab}"
+                by_key[key] = (ex, lab)
+                items.append(
+                    Candidate(
+                        key=key,
+                        entity=f"{ex.fv.chain}:{ex.fv.address}",
+                        as_of=as_of,
+                        label_time=as_of,  # the label's ``observed_at`` is the as-of time
+                        label=lab,
+                        value=value,
+                        label_source=ex.sources[lab],
+                        label_status=ex.statuses[lab],
+                        features=features,
+                    )
+                )
+        kept, report = run_pipeline(items, self._cfg, utcnow())
+        keep = {(id(by_key[c.key][0]), by_key[c.key][1]) for c in kept}
+        out: list[Example] = []
+        for ex in examples:
+            for lab in list(ex.labels):
+                if (id(ex), lab) not in keep:
+                    for d in (ex.labels, ex.statuses, ex.sources):
+                        d.pop(lab, None)
+            if ex.labels:
+                out.append(ex)
+        return out, report
+
     # ------------------------------------------------------------------ training
 
+    def eligible_examples(self, chain: str) -> tuple[list[Example], J]:
+        """Real-label examples that survive the training filters, and the filter report.
+        Reading only; the same data :meth:`fit` trains on."""
+        return self._filtered(self._stored(chain))
+
     def train(self, chain: str, source: str, *, seed: int = 7) -> J:
+        """Fit and register in one step (the manual training endpoint)."""
+        fitted = self.fit(chain, source, seed=seed)
+        return fitted if isinstance(fitted, dict) else self.register(fitted)
+
+    def fit(
+        self,
+        chain: str,
+        source: str,
+        *,
+        seed: int = 7,
+        prepared: tuple[list[Example], J] | None = None,
+    ) -> Challenger | J:
+        """Evaluate without registering: record the run, filter, apply the data gate, split and
+        fit. Returns the finished run result when no model can be made (``insufficient_data``),
+        otherwise a :class:`Challenger` whose run is still ``running``: the caller must call
+        :meth:`register` or :meth:`reject` on it. ``prepared`` is the result of
+        :meth:`eligible_examples` when the caller already computed it (stored labels only)."""
         if source == "synthetic" and not self._cfg.allow_synthetic_training:
             raise InvalidRecordError(
                 "synthetic training is disabled (BIP_ML__ALLOW_SYNTHETIC_TRAINING=false)"
@@ -177,14 +261,23 @@ class Trainer:
         }
         run_id = self._start(name, chain, data_kind, params)
         random.seed(seed)
-        examples = self._synthetic(chain, seed) if source == "synthetic" else self._stored(chain)
+        filters: J | str = "not_applied_synthetic"
+        if source == "synthetic":
+            examples = self._synthetic(chain, seed)
+        else:
+            examples, filters = prepared or self.eligible_examples(chain)
         wallets = len({e.fv.address for e in examples})
         if data_kind == "real" and wallets < self._cfg.min_labelled_wallets:
             return self._finish(
                 run_id,
                 "insufficient_data",
                 None,
-                None,
+                {
+                    "examples": len(examples),
+                    "wallets": wallets,
+                    "data_kind": data_kind,
+                    "filters": filters,
+                },
                 f"{wallets} distinct labelled wallet(s) with trainable labels "
                 f"({len(examples)} snapshots); at least {self._cfg.min_labelled_wallets} "
                 "distinct wallets are needed. "
@@ -216,6 +309,7 @@ class Trainer:
                     f"|{e.fv.address}|{lab}|{e.labels[lab]}|"
                     f"{e.statuses[lab]}|{e.sources[lab]}".encode()
                 )
+        version_src.update(json.dumps(filters, sort_keys=True).encode())
         dataset_version = version_src.hexdigest()
         dataset: J = {
             "examples": n,
@@ -223,6 +317,7 @@ class Trainer:
             "split_unit": "wallet (no wallet appears in two splits)",
             "conflicting_labels_dropped": sum(len(e.conflicts) for e in examples),
             "data_kind": data_kind,
+            "filters": filters,
             "splits": {
                 k: {
                     "n": len(v),
@@ -292,9 +387,6 @@ class Trainer:
         anomaly = backend.fit_anomaly(x_tr, seed) if len(x_tr) >= 20 else None
         anomaly_ref = sorted(backend.anomaly_scores(anomaly, x_tr)) if anomaly is not None else []
         clusters = backend.cluster_summary(x_all)
-        version = self._next_version(name)
-        status = "experimental_synthetic" if data_kind == "synthetic" else "trained"
-        path = model_root(self._settings) / name / f"{version}.joblib"
         artifact = {
             "feature_names": list(FEATURE_NAMES),
             "medians": med,
@@ -309,7 +401,6 @@ class Trainer:
             "anomaly": anomaly,
             "anomaly_reference": anomaly_ref,
         }
-        sha, size = backend.save(artifact, path, self._cfg.max_artifact_bytes)
         summary = {
             split: backend.summarize(
                 {e["label"]: e["metrics"] for e in evals if e["split"] == split}
@@ -317,57 +408,93 @@ class Trainer:
             for split in ("train", "validation", "test")
         }
         dataset["clusters"] = clusters
+        return Challenger(
+            run_id=run_id,
+            name=name,
+            chain=chain,
+            data_kind=data_kind,
+            params=params,
+            dataset=dataset,
+            dataset_version=dataset_version,
+            artifact=artifact,
+            modelled=modelled,
+            skipped=skipped,
+            evals=evals,
+            summary=summary,
+            test_examples=splits["test"],
+        )
+
+    def register(self, ch: Challenger) -> J:
+        """Save the artifact and put the model in the registry (the existing registry path)."""
+        backend = runtime.backend()
+        version = self._next_version(ch.name)
+        status = "experimental_synthetic" if ch.data_kind == "synthetic" else "trained"
+        path = model_root(self._settings) / ch.name / f"{version}.joblib"
+        sha, size = backend.save(ch.artifact, path, self._cfg.max_artifact_bytes)
+        anomaly = ch.artifact["anomaly"]
         with self._repo.transaction() as conn:
             conn.execute(
                 insert(schema.ml_models).values(
-                    name=name,
+                    name=ch.name,
                     version=version,
                     kind="multilabel_random_forest",
-                    chain=chain,
+                    chain=ch.chain,
                     status=status,
                     feature_version=FEATURE_VERSION,
                     taxonomy_version=taxonomy.TAXONOMY_VERSION,
-                    dataset_version=dataset_version,
-                    data_kind=data_kind,
+                    dataset_version=ch.dataset_version,
+                    data_kind=ch.data_kind,
                     artifact_path=str(path.relative_to(self._settings.resolved_data_root)),
                     artifact_sha256=sha,
-                    params_json=json.dumps({**params, "artifact_bytes": size}),
+                    params_json=json.dumps({**ch.params, "artifact_bytes": size}),
                     labels_json=json.dumps(
                         {
-                            "modelled": sorted(modelled),
-                            "skipped": skipped,
-                            "calibration": {k: v.calibration for k, v in modelled.items()},
-                            "train_counts": {k: v.train_counts for k, v in modelled.items()},
+                            "modelled": sorted(ch.modelled),
+                            "skipped": ch.skipped,
+                            "calibration": {k: v.calibration for k, v in ch.modelled.items()},
+                            "train_counts": {k: v.train_counts for k, v in ch.modelled.items()},
                             "anomaly_model": "IsolationForest" if anomaly is not None else None,
-                            "summary": summary,
+                            "summary": ch.summary,
                         }
                     ),
-                    thresholds_json=json.dumps({k: v.thresholds for k, v in modelled.items()}),
-                    training_run_id=run_id,
+                    thresholds_json=json.dumps({k: v.thresholds for k, v in ch.modelled.items()}),
+                    training_run_id=ch.run_id,
                     created_at=utcnow(),
-                    note=SYNTHETIC_NOTE if data_kind == "synthetic" else None,
+                    note=SYNTHETIC_NOTE if ch.data_kind == "synthetic" else None,
                 )
             )
-            for e in evals:
+            for e in ch.evals:
                 conn.execute(
                     insert(schema.ml_evaluation_results).values(
-                        training_run_id=run_id,
-                        model_name=name,
+                        training_run_id=ch.run_id,
+                        model_name=ch.name,
                         model_version=version,
                         split=e["split"],
                         label=e["label"],
-                        data_kind=data_kind,
+                        data_kind=ch.data_kind,
                         payload_json=json.dumps(e["metrics"]),
                     )
                 )
         return self._finish(
-            run_id,
+            ch.run_id,
             "succeeded",
-            dataset_version,
-            dataset,
-            f"Registered {name} {version} ({status}); modelled "
-            f"{len(modelled)} label(s), skipped {len(skipped)}.",
-            model=(name, version),
+            ch.dataset_version,
+            ch.dataset,
+            f"Registered {ch.name} {version} ({status}); modelled "
+            f"{len(ch.modelled)} label(s), skipped {len(ch.skipped)}.",
+            model=(ch.name, version),
+        )
+
+    def reject(self, ch: Challenger, reason: str) -> J:
+        """Close a challenger's run without registering it: it is never inserted in
+        ``ml_models`` (so it is never served); the run keeps its metrics and the reason."""
+        dataset: J = {
+            **ch.dataset,
+            "challenger_metrics": {"summary": ch.summary, "test": ch.test_metrics()},
+            "not_promoted_reason": reason,
+        }
+        return self._finish(
+            ch.run_id, "succeeded", ch.dataset_version, dataset, "challenger not promoted"
         )
 
     # ------------------------------------------------------------------ bookkeeping
@@ -427,6 +554,10 @@ class Trainer:
                 ).scalar_one()
             )
         return f"1.0.{n}"
+
+
+def _aware(t: datetime) -> datetime:
+    return t if t.tzinfo is not None else t.replace(tzinfo=UTC)
 
 
 def _count(values: Any) -> J:

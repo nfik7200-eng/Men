@@ -51,13 +51,14 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-186 routes in 17 groups.
+250 routes in 23 groups.
 
 ### auth
 
 | Method | Path | Role | Summary |
 |---|---|---|---|
 | GET | `/api/v1/audit` | admin | Audit |
+| POST | `/api/v1/auth/bootstrap` | public | Bootstrap: Public, once: create the first administrator with the one-time code the server wrote to |
 | POST | `/api/v1/auth/login` | public | Login |
 | POST | `/api/v1/auth/logout` | viewer | Logout |
 | GET | `/api/v1/auth/me` | viewer | Me |
@@ -71,6 +72,12 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 <details><summary><code>GET /api/v1/audit</code></summary>
 
 Parameters: `limit` (query): integer (>=1, <=200); `offset` (query): integer (>=0, <=100000); `actor` (query): null or string (len<=64); `action` (query): null or string (len<=80)
+
+</details>
+
+<details><summary><code>POST /api/v1/auth/bootstrap</code></summary>
+
+Body (`*` required): `code` *: string (len>=8, len<=128); `username` *: string (len>=1, len<=64); `password` *: string (len>=1, len<=256)
 
 </details>
 
@@ -135,6 +142,34 @@ Parameters: `chain` (path, required): string (len>=1, len<=32)
 
 </details>
 
+### clusters
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/clusters/{chain}` | viewer | Overview |
+| POST | `/api/v1/clusters/{chain}/expand` | admin | Expand: Ingest a seed wallet and up to ``limit`` of its counterparties (free providers, bounded). |
+| GET | `/api/v1/clusters/{chain}/{cluster_id}` | viewer | Detail |
+
+<details><summary><code>GET /api/v1/clusters/{chain}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `level` (query): `probable` | `strong`; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/clusters/{chain}/expand</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32)
+
+Body (`*` required): `address` *: string (len>=3, len<=100); `limit`: integer (>=0.0, <=10.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/clusters/{chain}/{cluster_id}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `cluster_id` (path, required): string; `level` (query): `probable` | `strong`
+
+</details>
+
 ### curation
 
 | Method | Path | Role | Summary |
@@ -178,6 +213,7 @@ Parameters: `limit` (query): integer (>=1, <=200); `chain` (query): `ethereum` |
 | PATCH | `/api/v1/alert-rules/{rule_id}` | analyst | Update Rule |
 | GET | `/api/v1/alerts` | viewer | List Alerts |
 | GET | `/api/v1/alerts/channels` | viewer | Alert Channels |
+| POST | `/api/v1/alerts/channels/telegram/test` | admin | Test Telegram: Send one test message straight through the Telegram channel (no outbox row). Admin only: |
 | POST | `/api/v1/alerts/read-all` | analyst | Read All Alerts |
 | POST | `/api/v1/alerts/{alert_id}/read` | analyst | Read Alert |
 | POST | `/api/v1/discovery/collect/ethereum` | admin | Collect Ethereum: Read the next few finalized Ethereum blocks once. Admin only: this CONTACTS PROVIDERS. |
@@ -507,6 +543,127 @@ Parameters: `chain` (path, required): string (len<=32); `direction` (path, requi
 <details><summary><code>POST /api/v1/ingestion/wallet/{chain}/{address}</code></summary>
 
 Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path, required): string (len>=1, len<=100); `limit` (query): integer (>=1, <=50) or null
+
+</details>
+
+### intel
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| POST | `/api/v1/intel/forensics/clusters` | viewer | Forensics Clusters: Trace funding clusters, peel chains, and optional wash-trading loops. |
+| POST | `/api/v1/intel/forensics/rug-risk` | viewer | Forensics Rug Risk: Compute an explainable 0-100 rug-pull / liquidity-drain risk assessment. |
+| GET | `/api/v1/intel/high-volume-traces` | viewer | List High Volume Traces: Return persisted high-volume wallet classifications, source traces, and clusters. |
+| POST | `/api/v1/intel/high-volume-traces/run` | admin | Run High Volume Watchlist Traces: Run bounded bot-vs-exchange classification and source-wallet tracing on high-volume watchlist EOAs. |
+| GET | `/api/v1/intel/investor/theses` | viewer | List Theses: List persisted investment theses along with win-rate summary statistics. |
+| POST | `/api/v1/intel/investor/theses` | analyst | Create Thesis: Create a new persisted investment thesis. |
+| PATCH | `/api/v1/intel/investor/theses/{thesis_id}` | analyst | Update Thesis: Update or close an existing investment thesis. |
+| POST | `/api/v1/intel/investor/tokenomics` | viewer | Investor Tokenomics: Analyze circulating float, FDV/MCap, 12m dilution overhang, TVL/FDV, and revenue yield. |
+| POST | `/api/v1/intel/trace-source` | admin | Trace Source Wallet: Classify a high-volume wallet (bot vs exchange) and trace backward to its source wallet. |
+| POST | `/api/v1/intel/trader/flow` | viewer | Trader Flow: Analyze smart-money accumulation vs distribution, whale divergence, and DEX slippage. |
+| POST | `/api/v1/intel/trader/position-size` | viewer | Trader Position Size: Calculate fractional-Kelly position sizing capped by risk % and DEX liquidity. |
+| GET | `/api/v1/intel/trader/setups` | viewer | List Setups: List persisted trade setups along with R-multiple expectancy metrics. |
+| POST | `/api/v1/intel/trader/setups` | analyst | Create Setup: Log a new trade setup. |
+| PATCH | `/api/v1/intel/trader/setups/{setup_id}` | analyst | Update Setup: Update a trade setup or record its realized R-multiple. |
+| GET | `/api/v1/intel/wallets/worthy` | viewer | Intel Worthy Wallets: Rank worthy smart-money wallets after excluding CEX/DEX/MEV/wash/contract/rug noise. |
+| POST | `/api/v1/intel/wallets/worthy/qualify` | admin | Intel Qualify Worthy Wallets: Qualify and score a custom batch of candidate wallets with noise & forensic filtering. |
+
+<details><summary><code>POST /api/v1/intel/forensics/clusters</code></summary>
+
+Body (`*` required): `transfers`: list of TransferIn; `swaps`: list of SwapIn; `min_cluster_size`: integer (>=2.0, <=50.0); `sync_window_s`: number (>=1.0, <=86400.0); `wash_window_s`: number (>=1.0, <=86400.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/forensics/rug-risk</code></summary>
+
+Body (`*` required): `symbol`: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `mint_authority_active`: boolean; `freeze_authority_active`: boolean; `top10_holder_pct`: number (>=0.0, <=100.0); `lp_locked_or_burned_pct`: number (>=0.0, <=100.0); `liquidity_drain_velocity_pct_per_hr`: number (>=0.0, <=1000.0); `wash_trade_ratio`: number (>=0.0, <=1.0); `insider_cluster_count`: integer (>=0.0, <=1000.0); `contract_unverified`: boolean; `sell_tax_pct`: number (>=0.0, <=100.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/high-volume-traces</code></summary>
+
+Parameters: `chain` (query): string (len>=1, len<=32); `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/high-volume-traces/run</code></summary>
+
+Body (`*` required): `chain`: string (len>=1, len<=32); `min_tx_count`: integer (>=0.0, <=100000000.0); `max_wallets`: integer (>=1.0, <=50.0); `max_hops`: integer (>=1.0, <=6.0); `persist`: boolean; `use_external`: boolean; `only_untraced`: boolean
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/investor/theses</code></summary>
+
+Parameters: `status` (query): null or string (len<=32); `asset_symbol` (query): null or string (len<=32); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/investor/theses</code></summary>
+
+Body (`*` required): `asset_symbol` *: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `entry_thesis` *: string (len>=3, len<=4000); `invalidation_criteria` *: string (len>=3, len<=2000); `catalyst_timeline`: string (len<=1000); `conviction`: integer (>=1.0, <=5.0); `outcome_notes`: string (len<=2000)
+
+</details>
+
+<details><summary><code>PATCH /api/v1/intel/investor/theses/{thesis_id}</code></summary>
+
+Parameters: `thesis_id` (path, required): integer (>=1)
+
+Body (`*` required): `entry_thesis`: null or string (len>=3, len<=4000); `invalidation_criteria`: null or string (len>=3, len<=2000); `catalyst_timeline`: null or string (len<=1000); `conviction`: integer (>=1.0, <=5.0) or null; `status`: `OPEN` | `VALIDATED` | `INVALIDATED` | `CLOSED` or null; `outcome_notes`: null or string (len<=2000)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/investor/tokenomics</code></summary>
+
+Body (`*` required): `symbol` *: string (len>=1, len<=32); `circulating_supply` *: number; `total_supply` *: number; `price_usd` *: number; `unlock_12m_tokens`: number (>=0.0); `tvl_usd`: number (>=0.0); `annualized_revenue_usd`: number (>=0.0); `treasury_runway_months`: null or number (>=0.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trace-source</code></summary>
+
+Body (`*` required): `chain`: string (len>=1, len<=32); `address` *: string (len>=1, len<=100); `max_hops`: integer (>=1.0, <=6.0); `persist`: boolean; `use_external`: boolean
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trader/flow</code></summary>
+
+Body (`*` required): `events` *: list of FlowEventIn; `pool_liquidity_usd` *: number (>=0.0); `order_size_usd`: number (>=0.0)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trader/position-size</code></summary>
+
+Body (`*` required): `equity_usd` *: number; `entry_price` *: number; `stop_price` *: number; `win_rate` *: number (>=0.0, <=1.0); `avg_rr` *: number; `max_risk_pct`: number (<=1.0); `kelly_fraction`: number (<=1.0); `pool_liquidity_usd`: null or number (>=0.0); `max_slippage_bps`: number (<=5000.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/trader/setups</code></summary>
+
+Parameters: `status` (query): null or string (len<=32); `symbol` (query): null or string (len<=32); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/trader/setups</code></summary>
+
+Body (`*` required): `symbol` *: string (len>=1, len<=32); `chain`: string (len>=1, len<=32); `direction` *: `LONG` | `SHORT` | `WATCH`; `entry_price` *: number; `stop_price` *: number; `target_price` *: number; `status`: `PLANNED` | `ACTIVE` | `CLOSED_WIN` | `CLOSED_LOSS` | `CANCELLED`; `realized_r`: null or number; `notes`: string (len<=2000)
+
+</details>
+
+<details><summary><code>PATCH /api/v1/intel/trader/setups/{setup_id}</code></summary>
+
+Parameters: `setup_id` (path, required): integer (>=1)
+
+Body (`*` required): `status`: `PLANNED` | `ACTIVE` | `CLOSED_WIN` | `CLOSED_LOSS` | `CANCELLED` or null; `realized_r`: null or number; `notes`: null or string (len<=2000); `entry_price`: null or number; `stop_price`: null or number; `target_price`: null or number
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/wallets/worthy</code></summary>
+
+Parameters: `chain` (query): null or string (len<=32); `min_score` (query): number (>=0.0, <=100.0); `limit` (query): integer (>=1, <=200); `include_free_feeds` (query): boolean; `include_excluded` (query): boolean
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/wallets/worthy/qualify</code></summary>
+
+Body (`*` required): `candidates`: list of WalletCandidateItem; `funding_transfers`: list of TransferIn; `min_score`: number (>=0.0, <=100.0)
 
 </details>
 
@@ -857,10 +1014,15 @@ Parameters: `investigation_id` (path, required): integer (>=1); `run_id` (path, 
 | GET | `/api/v1/ml/classifications/{chain}/{address}` | viewer | Classification History |
 | GET | `/api/v1/ml/classifications/{classification_id}` | viewer | Get Classification |
 | POST | `/api/v1/ml/classify/{chain}/{address}` | analyst | Classify |
+| GET | `/api/v1/ml/continuous` | viewer | Continuous Training: Controlled continuous retraining: the switch, the promotion gate and the last decision per |
 | GET | `/api/v1/ml/features/{chain}/{address}` | viewer | Wallet Features |
 | GET | `/api/v1/ml/labels` | viewer | List Labels |
 | POST | `/api/v1/ml/labels` | analyst | Import Labels |
 | POST | `/api/v1/ml/labels/{label_id}/reviews` | analyst | Review Label |
+| POST | `/api/v1/ml/live/feedback` | admin | Live Ml Feedback |
+| POST | `/api/v1/ml/live/retrain` | admin | Live Ml Retrain |
+| POST | `/api/v1/ml/live/rollback` | admin | Live Ml Rollback |
+| GET | `/api/v1/ml/live/status` | viewer | Live Ml Status |
 | GET | `/api/v1/ml/models` | viewer | List Models |
 | GET | `/api/v1/ml/models/{name}/{version}` | viewer | Get Model |
 | GET | `/api/v1/ml/models/{name}/{version}/drift` | viewer | Model Drift: Feature drift since the model was registered. Not an accuracy measure (see caveats). |
@@ -871,6 +1033,9 @@ Parameters: `investigation_id` (path, required): integer (>=1); `run_id` (path, 
 | GET | `/api/v1/ml/taxonomy` | viewer | Get Taxonomy |
 | GET | `/api/v1/ml/training-runs` | viewer | Training Runs |
 | POST | `/api/v1/ml/training-runs` | admin | Start Training: Train synchronously (small CPU models). One training run at a time. |
+| GET | `/api/v1/ml/unseen/evaluations` | viewer | Unseen Ml Evaluations: Return persisted strict unseen-entity & temporal holdout ML evaluation reports. |
+| GET | `/api/v1/ml/unseen/roles` | viewer | Unseen Ml Roles: Return the documented role catalog for Men/BIP's 5-role Unseen ML Intelligence Suite. |
+| POST | `/api/v1/ml/unseen/train` | admin | Unseen Ml Train: Run the 5-role Unseen ML Intelligence Suite on persisted RPC + non-RPC data. |
 
 <details><summary><code>GET /api/v1/ml/classifications/{chain}/{address}</code></summary>
 
@@ -916,6 +1081,12 @@ Body (`*` required): `decision` *: `accepted` | `rejected` | `needs_evidence`; `
 
 </details>
 
+<details><summary><code>POST /api/v1/ml/live/feedback</code></summary>
+
+Body (`*` required): `chain` *: string; `address` *: string; `category` *: string; `features` *: object; `actor`: string
+
+</details>
+
 <details><summary><code>GET /api/v1/ml/models/{name}/{version}</code></summary>
 
 Parameters: `name` (path, required): string; `version` (path, required): string
@@ -949,6 +1120,18 @@ Parameters: `limit` (query): integer (>=1, <=100)
 <details><summary><code>POST /api/v1/ml/training-runs</code></summary>
 
 Body (`*` required): `chain` *: `ethereum` | `solana`; `source`: `stored_labels` | `synthetic`; `seed`: integer (>=0.0, <=2147483648.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/ml/unseen/evaluations</code></summary>
+
+Parameters: `limit` (query): integer (>=1, <=100)
+
+</details>
+
+<details><summary><code>POST /api/v1/ml/unseen/train</code></summary>
+
+Parameters: `chain` (query): string
 
 </details>
 
@@ -1100,6 +1283,103 @@ Parameters: `run_id` (path, required): string
 
 </details>
 
+### setup
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/setup` | admin | Setup Overview |
+| POST | `/api/v1/setup/restart` | admin | Restart |
+| DELETE | `/api/v1/setup/secrets/{name}` | admin | Clear Secret |
+| POST | `/api/v1/setup/secrets/{name}` | admin | Set Secret |
+| DELETE | `/api/v1/setup/settings/{key}` | admin | Clear Setting |
+| POST | `/api/v1/setup/settings/{key}` | admin | Set Setting |
+
+<details><summary><code>DELETE /api/v1/setup/secrets/{name}</code></summary>
+
+Parameters: `name` (path, required): string (len>=4, len<=128)
+
+</details>
+
+<details><summary><code>POST /api/v1/setup/secrets/{name}</code></summary>
+
+Parameters: `name` (path, required): string (len>=4, len<=128)
+
+Body (`*` required): `value` *: string (len>=1, len<=4096)
+
+</details>
+
+<details><summary><code>DELETE /api/v1/setup/settings/{key}</code></summary>
+
+Parameters: `key` (path, required): string (len>=2, len<=128)
+
+</details>
+
+<details><summary><code>POST /api/v1/setup/settings/{key}</code></summary>
+
+Parameters: `key` (path, required): string (len>=2, len<=128)
+
+Body (`*` required): `value` *: boolean or integer or list of string or null or string
+
+</details>
+
+### sources
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/sources` | viewer | Status |
+| GET | `/api/v1/sources/bigquery/usage` | viewer | Bigquery Usage |
+| POST | `/api/v1/sources/bigquery/{template}/{address}` | admin | Bigquery Query |
+| POST | `/api/v1/sources/bigquery/{template}/{address}/estimate` | admin | Bigquery Estimate: Dry run only: what the query would scan, and whether the budget allows it. Free. |
+| POST | `/api/v1/sources/dune/refresh` | admin | Dune Refresh |
+| POST | `/api/v1/sources/etherscan/contract/{address}` | admin | Etherscan Contract |
+| POST | `/api/v1/sources/etherscan/transactions/{address}` | admin | Etherscan Transactions |
+| GET | `/api/v1/sources/prices` | viewer | Prices |
+| POST | `/api/v1/sources/prices/refresh` | admin | Refresh Prices |
+| GET | `/api/v1/sources/records` | viewer | Records |
+| POST | `/api/v1/sources/{provider_id}/test` | admin | Test |
+
+<details><summary><code>POST /api/v1/sources/bigquery/{template}/{address}</code></summary>
+
+Parameters: `template` (path, required): string; `address` (path, required): string (len>=3, len<=100); `start` (query, required): string; `end` (query, required): string
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/bigquery/{template}/{address}/estimate</code></summary>
+
+Parameters: `template` (path, required): string; `address` (path, required): string (len>=3, len<=100); `start` (query, required): string; `end` (query, required): string
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/etherscan/contract/{address}</code></summary>
+
+Parameters: `address` (path, required): string (len>=3, len<=100)
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/etherscan/transactions/{address}</code></summary>
+
+Parameters: `address` (path, required): string (len>=3, len<=100); `kind` (query): `normal` | `internal`; `limit` (query): integer (>=1, <=1000)
+
+</details>
+
+<details><summary><code>GET /api/v1/sources/prices</code></summary>
+
+Parameters: `chain` (query): null or string (len<=32)
+
+</details>
+
+<details><summary><code>GET /api/v1/sources/records</code></summary>
+
+Parameters: `provider` (query): null or string (len<=40); `kind` (query): null or string (len<=40); `subject` (query): null or string (len<=200); `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>POST /api/v1/sources/{provider_id}/test</code></summary>
+
+Parameters: `provider_id` (path, required): string
+
+</details>
+
 ### strategies
 
 | Method | Path | Role | Summary |
@@ -1146,7 +1426,10 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 | GET | `/api/v1/system/health` | viewer | Detailed Health |
 | GET | `/api/v1/system/jobs` | viewer | Jobs |
 | POST | `/api/v1/system/jobs/{name}/run` | admin | Run Job |
+| GET | `/api/v1/system/lake` | viewer | Lake Status: Silver lake tables exported from the database: committed files, rows, bytes per row and a |
+| POST | `/api/v1/system/lake/export` | admin | Lake Export: Admin: export one bounded batch of stored rows into the Silver lake (local only). |
 | GET | `/api/v1/system/usage` | viewer | Usage |
+| GET | `/healthz` | viewer | Get Healthz: Lightweight unauthenticated liveness probe (no database or secret exposure). |
 
 <details><summary><code>POST /api/v1/system/backups/{name}/verify</code></summary>
 
@@ -1253,5 +1536,104 @@ Body (`*` required): `chain` *: string (len>=1, len<=32); `address` *: string (l
 <details><summary><code>DELETE /api/v1/watchlists/{watchlist_id}/entries/{entry_id}</code></summary>
 
 Parameters: `watchlist_id` (path, required): integer (>=1, <=9007199254740992); `entry_id` (path, required): integer (>=1, <=9007199254740992)
+
+</details>
+
+### web
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/web/feeds` | viewer | Feeds |
+| POST | `/api/v1/web/feeds/refresh` | admin | Refresh: Admin only: fetches every configured feed now (CONTACTS the feed sites). |
+| GET | `/api/v1/web/items` | viewer | Items |
+
+<details><summary><code>GET /api/v1/web/items</code></summary>
+
+Parameters: `feed` (query): null or string (len<=500); `limit` (query): integer (>=1, <=200); `offset` (query): integer (>=0, <=100000)
+
+</details>
+
+### web-intel
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/web-intel/correlate/{chain}/{address}` | viewer | Correlate Web Intel Address: Correlate an Ethereum or Solana address with unverified web intelligence mentions & BIP tables. |
+| POST | `/api/v1/web-intel/crawl/{source_key}` | admin | Trigger Web Intel Crawl: Trigger a bounded, robots.txt-compliant crawl run for a configured source. |
+| GET | `/api/v1/web-intel/documents` | viewer | Search Web Intel Documents: Search historical web intelligence documents (FTS5 full-text + filters). |
+| GET | `/api/v1/web-intel/documents/{document_id}` | viewer | Get Web Intel Document: Return a single document with full metadata, tables, versions/diffs, and unverified entities. |
+| GET | `/api/v1/web-intel/entities` | viewer | List Web Intel Entities: Query extracted Ethereum/Solana addresses, contracts, tx hashes, and protocol names. |
+| GET | `/api/v1/web-intel/runs` | viewer | List Web Intel Runs: List recent web intelligence crawl runs and compliance/budget counters. |
+| GET | `/api/v1/web-intel/runs/{run_id}/failures` | viewer | Get Web Intel Run Failures: Return structured per-URL failure logs and retry attempt counts for a crawl run. |
+| GET | `/api/v1/web-intel/sources` | viewer | List Web Intel Sources: List registered public web intelligence sources. |
+| POST | `/api/v1/web-intel/sources` | admin | Upsert Web Intel Source: Create or update a configurable web intelligence source. |
+| PATCH | `/api/v1/web-intel/sources/{source_key}` | admin | Patch Web Intel Source: Update fields on an existing web intelligence source. |
+| GET | `/api/v1/web-intel/storage` | viewer | Web Intel Storage Summary: Read-only storage footprint summary: DB size, top tables, data-root dirs, retention policy. |
+| POST | `/api/v1/web-intel/storage/prune` | admin | Web Intel Storage Prune: Prune excess web-intel versions/runs and stale temp files (dry-run by default). |
+
+<details><summary><code>GET /api/v1/web-intel/correlate/{chain}/{address}</code></summary>
+
+Parameters: `chain` (path, required): `ethereum` | `solana`; `address` (path, required): string (len>=20, len<=100)
+
+</details>
+
+<details><summary><code>POST /api/v1/web-intel/crawl/{source_key}</code></summary>
+
+Parameters: `source_key` (path, required): string (len>=2, len<=100)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/documents</code></summary>
+
+Parameters: `q` (query): null or string; `source_key` (query): null or string; `category` (query): null or string; `access_status` (query): null or string; `entity_value` (query): null or string; `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/documents/{document_id}</code></summary>
+
+Parameters: `document_id` (path, required): integer (>=1)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/entities</code></summary>
+
+Parameters: `chain` (query): null or string; `entity_type` (query): null or string; `verification_status` (query): null or string; `on_watchlist` (query): boolean or null; `correlated_only` (query): boolean; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/runs</code></summary>
+
+Parameters: `source_key` (query): null or string; `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/runs/{run_id}/failures</code></summary>
+
+Parameters: `run_id` (path, required): integer (>=1)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/sources</code></summary>
+
+Parameters: `enabled_only` (query): boolean
+
+</details>
+
+<details><summary><code>POST /api/v1/web-intel/sources</code></summary>
+
+Body (`*` required): `source_key` *: string (len>=2, len<=100); `name` *: string (len>=1, len<=200); `category`: `docs` | `security_advisory` | `incident_report` | `feed` | `general`; `base_url` *: string (len>=8, len<=1000); `seed_urls`: list of string; `feed_urls`: list of string; `sitemap_urls`: list of string; `allowed_domains`: list of string; `allow_patterns`: list of string; `deny_patterns`: list of string; `selectors`: object; `render_mode`: `scrapy` | `http` | `playwright`; `respect_robots_txt`: boolean; `rate_limit_rps`: number (<=5.0); `max_depth`: integer (>=0.0, <=5.0); `request_budget`: integer (>=1.0, <=200.0); `schedule_minutes`: integer (>=15.0, <=10080.0); `enabled`: boolean
+
+</details>
+
+<details><summary><code>PATCH /api/v1/web-intel/sources/{source_key}</code></summary>
+
+Parameters: `source_key` (path, required): string (len>=2, len<=100)
+
+Body (`*` required): `name`: null or string (len>=1, len<=200); `category`: `docs` | `security_advisory` | `incident_report` | `feed` | `general` or null; `base_url`: null or string (len>=8, len<=1000); `seed_urls`: list of string or null; `feed_urls`: list of string or null; `sitemap_urls`: list of string or null; `allowed_domains`: list of string or null; `allow_patterns`: list of string or null; `deny_patterns`: list of string or null; `selectors`: null or object; `render_mode`: `scrapy` | `http` | `playwright` or null; `respect_robots_txt`: boolean or null; `rate_limit_rps`: null or number (<=5.0); `max_depth`: integer (>=0.0, <=5.0) or null; `request_budget`: integer (>=1.0, <=200.0) or null; `schedule_minutes`: integer (>=15.0, <=10080.0) or null; `enabled`: boolean or null
+
+</details>
+
+<details><summary><code>POST /api/v1/web-intel/storage/prune</code></summary>
+
+Parameters: `dry_run` (query): boolean
 
 </details>

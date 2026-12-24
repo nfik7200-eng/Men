@@ -15,5 +15,12 @@ export default tseslint.config(
       "no-console": ["error", { allow: ["warn", "error"] }],
     },
   },
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/charts/**"],
+    rules: {
+      "no-restricted-imports": ["error", { paths: [{ name: "recharts", message: "Import charts from src/charts" }] }],
+    },
+  },
   { files: ["e2e/**/*.mjs"], languageOptions: { globals: { ...globals.node } } },
 );

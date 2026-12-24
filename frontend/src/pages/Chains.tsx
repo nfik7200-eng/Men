@@ -9,8 +9,6 @@ import { fmtInt, fmtTime, shortId } from "../lib/format";
 import { useApi } from "../lib/useApi";
 import { chainStateLabel, chainTone } from "./Overview";
 
-const yes = (v: boolean) => <Pill tone={v ? "ok" : "idle"}>{v ? "Yes" : "No"}</Pill>;
-
 function ChainPanel({ c, onChange }: { c: ChainStatus; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,8 +30,8 @@ function ChainPanel({ c, onChange }: { c: ChainStatus; onChange: () => void }) {
   };
 
   return (
-    <Panel title={chainLabel(c.chain)} aside={<Pill tone={chainTone(c)}>{chainStateLabel(c)}</Pill>}>
-      <dl className="kv">
+    <Panel title={chainLabel(c.chain)}>
+      <dl className="kv" aria-label="Network and head">
         <dt>Network</dt>
         <dd>
           {c.family.toUpperCase()} · {c.network}
@@ -47,16 +45,18 @@ function ChainPanel({ c, onChange }: { c: ChainStatus; onChange: () => void }) {
         </dd>
         <dt>Head hash</dt>
         <dd>{obs?.head_hash ? <Mono title={obs.head_hash}>{shortId(obs.head_hash, 10)}</Mono> : "—"}</dd>
+      </dl>
+      <dl className="kv" aria-label="Connection">
+        <dt>Status</dt>
+        <dd>
+          <Pill tone={chainTone(c)}>{chainStateLabel(c)}</Pill>
+        </dd>
         <dt>Provider used</dt>
         <dd className="mono">{obs?.provider_id ?? "—"}</dd>
         <dt>Observed</dt>
         <dd className="mono">{fmtTime(obs?.observed_at ?? null)}</dd>
         <dt>Last successful retrieval</dt>
         <dd className="mono">{fmtTime(c.last_successful_retrieval)}</dd>
-        <dt>Adapter</dt>
-        <dd>{yes(c.adapter_implemented)}</dd>
-        <dt>Connected</dt>
-        <dd>{yes(c.connected)}</dd>
         <dt>Usable providers</dt>
         <dd className="mono">{c.usable_providers.length ? c.usable_providers.join(", ") : "None"}</dd>
         <dt>Transactions stored</dt>
