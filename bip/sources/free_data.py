@@ -674,6 +674,79 @@ class FreeDataHub:
 
         return self._cached_fetch(["ethplorer_addr", addr.lower()], ttl_s, _load)
 
+    def get_ethplorer_address_transactions(
+        self,
+        address: str,
+        *,
+        limit: int = 50,
+        ttl_s: float = 300.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch recent Ethereum transactions for an address via Ethplorer freekey."""
+        addr = address.strip()
+        bounded = max(1, min(int(limit), 50))
+
+        def _load() -> list[dict[str, Any]]:
+            url = f"https://api.ethplorer.io/getAddressTransactions/{quote(addr)}?apiKey=freekey&limit={bounded}"
+            data = self._get_json(url)
+            if not isinstance(data, list):
+                return []
+            out: list[dict[str, Any]] = []
+            for tx in data:
+                if not isinstance(tx, dict):
+                    continue
+                out.append(
+                    {
+                        "hash": str(tx.get("hash") or ""),
+                        "timestamp": tx.get("timestamp"),
+                        "from_address": str(tx.get("from") or "").lower(),
+                        "to_address": str(tx.get("to") or "").lower(),
+                        "value_eth": float(tx.get("value") or 0.0),
+                        "success": bool(tx.get("success", True)),
+                        "input": str(tx.get("input") or ""),
+                    }
+                )
+            return out
+
+        return self._cached_fetch(["ethplorer_txs", addr.lower(), str(bounded)], ttl_s, _load)
+
+    def get_ethplorer_address_history(
+        self,
+        address: str,
+        *,
+        limit: int = 50,
+        ttl_s: float = 300.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch recent ERC-20 token transfer operations for an address via Ethplorer freekey."""
+        addr = address.strip()
+        bounded = max(1, min(int(limit), 50))
+
+        def _load() -> list[dict[str, Any]]:
+            url = f"https://api.ethplorer.io/getAddressHistory/{quote(addr)}?apiKey=freekey&limit={bounded}"
+            data = self._get_json(url)
+            if not isinstance(data, dict):
+                return []
+            ops = data.get("operations") or []
+            out: list[dict[str, Any]] = []
+            for op in ops:
+                if not isinstance(op, dict):
+                    continue
+                ti = op.get("tokenInfo") or {}
+                out.append(
+                    {
+                        "hash": str(op.get("transactionHash") or ""),
+                        "timestamp": op.get("timestamp"),
+                        "from_address": str(op.get("from") or "").lower(),
+                        "to_address": str(op.get("to") or "").lower(),
+                        "token_symbol": ti.get("symbol"),
+                        "token_address": str(ti.get("address") or "").lower(),
+                        "value_raw": str(op.get("value") or "0"),
+                        "decimals": int(ti.get("decimals") or 0) if str(ti.get("decimals") or "").isdigit() else 0,
+                    }
+                )
+            return out
+
+        return self._cached_fetch(["ethplorer_hist", addr.lower(), str(bounded)], ttl_s, _load)
+
     # ---------------------------------------------------------------- Sourcify v2
 
     def get_sourcify_contract(

@@ -187,8 +187,9 @@ protocol = "solana-jsonrpc"
 chains = ["solana"]
 network = "mainnet-beta"
 access = "public"
+endpoint_url = "https://solana-rpc.publicnode.com"
 endpoint_env = "BIP_PROVIDER_PUBLICNODE_SOL_URL"
-allowed_hosts = [".publicnode.com"]
+allowed_hosts = ["solana-rpc.publicnode.com", ".publicnode.com"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",

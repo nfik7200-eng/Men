@@ -674,9 +674,26 @@ def _free_data_enrichment(ctx: AppContext) -> str:
         try_blockscout=False,
         write_wallet_labels=True,
     )
+    traced_count = 0
+    try:
+        from bip.intel.source_tracer import SourceWalletTracer
+
+        tracer = SourceWalletTracer(ctx.repo, ctx.settings)
+        tr_res = tracer.trace_watchlist_high_volume(
+            chain="ethereum",
+            min_tx_count=10_000,
+            max_wallets=4,
+            max_hops=3,
+            persist=True,
+            use_external=True,
+            only_untraced=True,
+        )
+        traced_count = int(tr_res.get("high_volume_traced") or 0)
+    except Exception:
+        traced_count = 0
     pruned = store.prune_old_snapshots()
     return (
         f"snapshots={mkt['snapshots']}, token_samples={mkt['token_samples']}, "
         f"wallets_enriched={wal['enriched']} (contracts={wal['contracts_found']}, eoas={wal['eoas_found']}), "
-        f"pruned={pruned['snapshots_pruned']}"
+        f"high_vol_traced={traced_count}, pruned={pruned['snapshots_pruned']}"
     )

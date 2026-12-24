@@ -559,3 +559,70 @@ def intel_qualify_worthy_wallets(body: WorthyWalletQualifyBody, ctx: Context) ->
         for t in body.funding_transfers
     ]
     return qualify_wallet_candidates(profiles, funding_transfers=funding, min_score=body.min_score)
+
+
+# ------------------------------------------------------------------ Source-Wallet Tracer
+
+
+class TraceSourceIn(Body):
+    chain: Annotated[str, Field(min_length=1, max_length=32)] = "ethereum"
+    address: Annotated[str, Field(min_length=1, max_length=100)]
+    max_hops: Annotated[int, Field(ge=1, le=6)] = 4
+    persist: bool = True
+    use_external: bool = True
+
+
+class BatchHighVolumeTraceIn(Body):
+    chain: Annotated[str, Field(min_length=1, max_length=32)] = "ethereum"
+    min_tx_count: Annotated[int, Field(ge=0, le=100_000_000)] = 10_000
+    max_wallets: Annotated[int, Field(ge=1, le=50)] = 16
+    max_hops: Annotated[int, Field(ge=1, le=6)] = 4
+    persist: bool = True
+    use_external: bool = True
+    only_untraced: bool = False
+
+
+@router.post("/trace-source")
+def trace_source_wallet(body: TraceSourceIn, ctx: WritableContext) -> J:
+    """Classify a high-volume wallet (bot vs exchange) and trace backward to its source wallet."""
+    from bip.intel.source_tracer import SourceWalletTracer
+
+    tracer = SourceWalletTracer(ctx.repo, ctx.settings)
+    trace = tracer.trace_wallet(
+        body.chain,
+        body.address,
+        max_hops=body.max_hops,
+        persist=body.persist,
+        use_external=body.use_external,
+    )
+    return trace.to_dict()
+
+
+@router.get("/high-volume-traces")
+def list_high_volume_traces(
+    ctx: Context,
+    chain: Annotated[str, Query(min_length=1, max_length=32)] = "ethereum",
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> J:
+    """Return persisted high-volume wallet classifications, source traces, and clusters."""
+    from bip.intel.source_tracer import SourceWalletTracer
+
+    tracer = SourceWalletTracer(ctx.repo, ctx.settings)
+    return tracer.list_persisted_traces(chain=chain, limit=limit)
+
+
+@router.post("/high-volume-traces/run")
+def run_high_volume_watchlist_traces(body: BatchHighVolumeTraceIn, ctx: WritableContext) -> J:
+    """Run bounded bot-vs-exchange classification and source-wallet tracing on high-volume watchlist EOAs."""
+    from bip.intel.source_tracer import SourceWalletTracer
+
+    tracer = SourceWalletTracer(ctx.repo, ctx.settings)
+    return tracer.trace_watchlist_high_volume(
+        chain=body.chain,
+        min_tx_count=body.min_tx_count,
+        max_wallets=body.max_wallets,
+        max_hops=body.max_hops,
+        persist=body.persist,
+        use_external=body.use_external,
+        only_untraced=body.only_untraced,
+    )
