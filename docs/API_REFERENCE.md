@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-230 routes in 22 groups.
+232 routes in 22 groups.
 
 ### auth
 
@@ -561,6 +561,8 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 | GET | `/api/v1/intel/trader/setups` | viewer | List Setups: List persisted trade setups along with R-multiple expectancy metrics. |
 | POST | `/api/v1/intel/trader/setups` | analyst | Create Setup: Log a new trade setup. |
 | PATCH | `/api/v1/intel/trader/setups/{setup_id}` | analyst | Update Setup: Update a trade setup or record its realized R-multiple. |
+| GET | `/api/v1/intel/wallets/worthy` | viewer | Intel Worthy Wallets: Rank worthy smart-money wallets after excluding CEX/DEX/MEV/wash/contract/rug noise. |
+| POST | `/api/v1/intel/wallets/worthy/qualify` | admin | Intel Qualify Worthy Wallets: Qualify and score a custom batch of candidate wallets with noise & forensic filtering. |
 
 <details><summary><code>POST /api/v1/intel/forensics/clusters</code></summary>
 
@@ -629,6 +631,18 @@ Body (`*` required): `symbol` *: string (len>=1, len<=32); `chain`: string (len>
 Parameters: `setup_id` (path, required): integer (>=1)
 
 Body (`*` required): `status`: `PLANNED` | `ACTIVE` | `CLOSED_WIN` | `CLOSED_LOSS` | `CANCELLED` or null; `realized_r`: null or number; `notes`: null or string (len<=2000); `entry_price`: null or number; `stop_price`: null or number; `target_price`: null or number
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/wallets/worthy</code></summary>
+
+Parameters: `chain` (query): null or string (len<=32); `min_score` (query): number (>=0.0, <=100.0); `limit` (query): integer (>=1, <=200); `include_free_feeds` (query): boolean; `include_excluded` (query): boolean
+
+</details>
+
+<details><summary><code>POST /api/v1/intel/wallets/worthy/qualify</code></summary>
+
+Body (`*` required): `candidates`: list of WalletCandidateItem; `funding_transfers`: list of TransferIn; `min_score`: number (>=0.0, <=100.0)
 
 </details>
 

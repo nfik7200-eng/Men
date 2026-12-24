@@ -12,6 +12,12 @@ from bip.api.deps import Context, WritableContext
 from bip.api.errors import error_response
 from bip.api.schemas import Body
 from bip.discovery.outbound_hooks import dispatch_intel_alert
+from bip.discovery.worthy_wallets import (
+    WalletCandidateProfile,
+    WalletTrade,
+    discover_worthy_wallets,
+    qualify_wallet_candidates,
+)
 from bip.intel.forensics import (
     RugRiskSnapshot,
     SwapEvent,
@@ -426,3 +432,130 @@ def update_setup(
     if updated is None:
         return error_response(404, "setup_not_found", f"Trade setup {setup_id} not found.")
     return updated
+
+
+# ------------------------------------------------------------------ Worthy Wallets Lens
+
+
+class WalletTradeItem(Body):
+    token: Annotated[str, Field(min_length=1, max_length=128)]
+    side: Literal["buy", "sell"] = "buy"
+    amount_usd: Annotated[float, Field(ge=0.0)] = 0.0
+    timestamp: float = 0.0
+    token_first_seen_ts: float | None = None
+    pnl_usd: float | None = None
+    is_win: bool | None = None
+    hold_seconds: Annotated[float, Field(ge=0.0)] | None = None
+    tx_hash: str = ""
+    counterparty: str = ""
+
+
+class WalletCandidateItem(Body):
+    chain: Annotated[str, Field(min_length=1, max_length=32)] = "ethereum"
+    address: Annotated[str, Field(min_length=3, max_length=128)]
+    trades: list[WalletTradeItem] = Field(default_factory=list)
+    total_tx_count: Annotated[int, Field(ge=0)] = 0
+    contract_creations: Annotated[int, Field(ge=0)] = 0
+    distinct_counterparties: Annotated[int, Field(ge=0)] = 0
+    is_smart_contract: bool = False
+    active_span_seconds: Annotated[float, Field(ge=0.0)] = 0.0
+    swap_events: list[SwapIn] = Field(default_factory=list)
+    rug_risk_snapshots: list[RugRiskBody] = Field(default_factory=list)
+
+
+class WorthyWalletQualifyBody(Body):
+    candidates: list[WalletCandidateItem] = Field(default_factory=list, max_length=500)
+    funding_transfers: list[TransferIn] = Field(default_factory=list, max_length=2000)
+    min_score: Annotated[float, Field(ge=0.0, le=100.0)] = 0.0
+
+
+@router.get("/wallets/worthy")
+def intel_worthy_wallets(
+    ctx: Context,
+    chain: Annotated[str | None, Query(max_length=32)] = None,
+    min_score: Annotated[float, Query(ge=0.0, le=100.0)] = 0.0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 25,
+    include_free_feeds: bool = False,
+    include_excluded: bool = False,
+) -> J:
+    """Rank worthy smart-money wallets after excluding CEX/DEX/MEV/wash/contract/rug noise."""
+    return discover_worthy_wallets(
+        ctx.repo,
+        chain=chain,
+        min_score=min_score,
+        limit=limit,
+        include_free_feeds=include_free_feeds,
+        include_excluded=include_excluded,
+    )
+
+
+@router.post("/wallets/worthy/qualify")
+def intel_qualify_worthy_wallets(body: WorthyWalletQualifyBody, ctx: Context) -> J:
+    """Qualify and score a custom batch of candidate wallets with noise & forensic filtering."""
+    profiles: list[WalletCandidateProfile] = []
+    for c in body.candidates:
+        profiles.append(
+            WalletCandidateProfile(
+                chain=c.chain,
+                address=c.address,
+                trades=[
+                    WalletTrade(
+                        token=t.token,
+                        side=t.side,
+                        amount_usd=t.amount_usd,
+                        timestamp=t.timestamp,
+                        token_first_seen_ts=t.token_first_seen_ts,
+                        pnl_usd=t.pnl_usd,
+                        is_win=t.is_win,
+                        hold_seconds=t.hold_seconds,
+                        tx_hash=t.tx_hash,
+                        counterparty=t.counterparty,
+                    )
+                    for t in c.trades
+                ],
+                total_tx_count=c.total_tx_count,
+                contract_creations=c.contract_creations,
+                distinct_counterparties=c.distinct_counterparties,
+                is_smart_contract=c.is_smart_contract,
+                active_span_seconds=c.active_span_seconds,
+                swap_events=[
+                    SwapEvent(
+                        tx_hash=s.tx_hash,
+                        trader=s.trader,
+                        token_in=s.token_in,
+                        token_out=s.token_out,
+                        amount_usd=s.amount_usd,
+                        timestamp_s=s.timestamp_s,
+                        counterparty=s.counterparty,
+                    )
+                    for s in c.swap_events
+                ],
+                rug_risk_snapshots=[
+                    RugRiskSnapshot(
+                        mint_authority_active=r.mint_authority_active,
+                        freeze_authority_active=r.freeze_authority_active,
+                        top10_holder_pct=r.top10_holder_pct,
+                        lp_locked_or_burned_pct=r.lp_locked_or_burned_pct,
+                        liquidity_drain_velocity_pct_per_hr=r.liquidity_drain_velocity_pct_per_hr,
+                        wash_trade_ratio=r.wash_trade_ratio,
+                        insider_cluster_count=r.insider_cluster_count,
+                        contract_unverified=r.contract_unverified,
+                        sell_tax_pct=r.sell_tax_pct,
+                    )
+                    for r in c.rug_risk_snapshots
+                ],
+                sources=["custom"],
+            )
+        )
+    funding = [
+        TransferEvent(
+            tx_hash=t.tx_hash,
+            from_address=t.from_address,
+            to_address=t.to_address,
+            amount=t.amount,
+            timestamp_s=t.timestamp_s,
+            asset=t.asset,
+        )
+        for t in body.funding_transfers
+    ]
+    return qualify_wallet_candidates(profiles, funding_transfers=funding, min_score=body.min_score)

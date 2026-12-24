@@ -62,6 +62,7 @@ import type { BigQueryEstimate, ClusterDetail, ClusterExpand, ClustersOverview, 
   Provider,
   PublicSettings,
   WalletList,
+  WorthyWalletsReport,
   WalletProfile,
   Watchlist,
   WatchlistEntry,
@@ -520,6 +521,9 @@ export const api = {
     request<MemeMomentum>(`/strategies/meme-momentum/${enc(chain)}/${enc(address)}`),
   devTracker: (chain: string, address: string) =>
     request<DevTracker>(`/strategies/dev-tracker/${enc(chain)}/${enc(address)}`),
+  // ---- worthy wallets intelligence
+  worthyWallets: (opts: { chain?: string; min_score?: number; limit?: number; include_free_feeds?: boolean } = {}) =>
+    request<WorthyWalletsReport>("/intel/wallets/worthy" + queryString(opts)),
 };
 
 /** `?a=1&b=x` from the defined entries of `q` (empty string when there are none). */

@@ -258,6 +258,15 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                     contacts_providers=True,
                 )
             )
+    if w.worthy_wallets_enabled:
+        jobs.append(
+            Job(
+                "worthy_wallets_refresh",
+                timedelta(minutes=w.worthy_wallets_interval_minutes),
+                lambda: _worthy_wallets_refresh(ctx),
+                "Qualify worthy smart-money wallets (excluding CEX/DEX/MEV/wash/rug noise) and refresh opportunity leads.",
+            )
+        )
     if w.catalyst_brief_enabled:
         jobs.append(
             Job(
@@ -631,3 +640,13 @@ def _catalyst_brief(ctx: AppContext) -> str:
     pipeline = CatalystBriefPipeline(hub, llm)
     brief = pipeline.generate_brief([])
     return f"brief model={brief.model_used} catalysts={brief.catalysts_considered} leads={len(brief.correlated_leads)}"
+
+
+def _worthy_wallets_refresh(ctx: AppContext) -> str:
+    from bip.ops.autonomy import run_worthy_wallets_refresh
+
+    r = run_worthy_wallets_refresh(ctx)
+    return (
+        f"qualified={r['qualified_wallets']}, excluded={r['excluded_noise']}, "
+        f"promoted={r['promoted']}, opps={r['opportunities_persisted']}"
+    )

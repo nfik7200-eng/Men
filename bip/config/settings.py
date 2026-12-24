@@ -326,6 +326,9 @@ class WorkersSettings(BaseModel):
     extra_evm_scan_enabled: bool = False
     extra_evm_chains: tuple[str, ...] = ('base', 'arbitrum', 'bnb')
     catalyst_brief_enabled: bool = False
+    worthy_wallets_enabled: bool = False
+    """Qualify worthy wallets and refresh opportunity leads (local DB only by default)."""
+    worthy_wallets_interval_minutes: Annotated[int, Field(ge=10, le=24 * 60)] = 60
     catalyst_brief_interval_minutes: Annotated[int, Field(ge=15, le=1440)] = 120
     freshness_stale_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
     freshness_alert_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6

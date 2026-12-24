@@ -298,6 +298,59 @@ class FreeDataHub:
 
     # ---------------------------------------------------------------- Alternative.me Fear & Greed
 
+
+    def get_dexscreener_boosted_tokens(
+        self, *, limit: int = 20, ttl_s: float = 120.0
+    ) -> list[dict[str, Any]]:
+        """Zero-key DexScreener top boosted / trending tokens."""
+        url = "https://api.dexscreener.com/token-boosts/top/v1"
+        raw = self._cached_fetch(["dexscreener_boosted", str(limit)], ttl_s, lambda: self._get_json(url))
+        items = raw if isinstance(raw, list) else []
+        out: list[dict[str, Any]] = []
+        for item in items[:limit]:
+            if not isinstance(item, dict):
+                continue
+            out.append(
+                {
+                    "chain_id": item.get("chainId"),
+                    "token_address": item.get("tokenAddress"),
+                    "amount": float(item.get("amount") or 0.0),
+                    "total_amount": float(item.get("totalAmount") or 0.0),
+                    "description": item.get("description"),
+                    "url": item.get("url"),
+                }
+            )
+        return out
+
+    def get_geckoterminal_pool_trades(
+        self, network: str, pool_address: str, *, limit: int = 30, ttl_s: float = 90.0
+    ) -> list[dict[str, Any]]:
+        """Zero-key GeckoTerminal recent DEX trades for a pool (includes tx_from_address)."""
+        net = network.strip().lower()
+        pool = pool_address.strip()
+        url = f"https://api.geckoterminal.com/api/v2/networks/{net}/pools/{pool}/trades"
+        raw = self._cached_fetch(
+            ["geckoterminal_trades", net, pool, str(limit)], ttl_s, lambda: self._get_json(url)
+        )
+        data = raw.get("data") if isinstance(raw, dict) else []
+        out: list[dict[str, Any]] = []
+        for item in (data or [])[:limit]:
+            if not isinstance(item, dict):
+                continue
+            attrs = item.get("attributes") or {}
+            out.append(
+                {
+                    "tx_hash": attrs.get("tx_hash"),
+                    "tx_from_address": attrs.get("tx_from_address"),
+                    "kind": attrs.get("kind"),
+                    "volume_in_usd": float(attrs.get("volume_in_usd") or 0.0),
+                    "block_timestamp": attrs.get("block_timestamp"),
+                    "from_token_address": attrs.get("from_token_address"),
+                    "to_token_address": attrs.get("to_token_address"),
+                }
+            )
+        return out
+
     def get_fear_greed(self, *, limit: int = 7, ttl_s: float = 600.0) -> list[dict[str, Any]]:
         def _load() -> list[dict[str, Any]]:
             data = self._get_json(f"https://api.alternative.me/fng/?limit={max(1, limit)}")

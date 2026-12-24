@@ -22,6 +22,8 @@ from bip.core.logging import get_logger
 from bip.db import schema
 from bip.db.types import utcnow
 from bip.discovery.detectors import DetectorInfo, DetectorOutput, RawCandidate
+from bip.discovery.worthy_wallets import discover_worthy_wallets, is_known_noise_address
+from bip.intel import opportunities
 from bip.providers.state import HealthCheckRecord
 from bip.research.engine import BusyError, ResearchRequest
 from bip.router.router import NoEligibleProviderError
@@ -103,7 +105,7 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
                 .where(
                     s.c.status == "open",
                     s.c.promoted_to.is_(None),
-                    s.c.subject_kind != "asset",
+                    s.c.subject_kind == "wallet",
                     s.c.detector_id != WATCHDOG_DETECTOR_ID,
                     s.c.score >= w.auto_promote_min_score,
                     s.c.confidence >= w.auto_promote_min_confidence,
@@ -128,6 +130,20 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
         key = (chain, ref.lower())
         if key in existing:
             skipped_existing += 1
+            continue
+        if is_known_noise_address(chain, ref) is not None:
+            skipped_invalid += 1
+            continue
+        with ctx.repo.transaction() as conn:
+            is_contract = conn.execute(
+                select(schema.wallet_labels.c.id).where(
+                    schema.wallet_labels.c.chain == chain,
+                    func.lower(schema.wallet_labels.c.address) == ref.lower(),
+                    schema.wallet_labels.c.label == "smart_contract",
+                ).limit(1)
+            ).first()
+        if is_contract is not None:
+            skipped_invalid += 1
             continue
         note = (
             f"auto-promoted (score={float(row['score']):.1f}, "
@@ -469,4 +485,58 @@ def run_freshness_watchdog(ctx: AppContext, *, now: datetime | None = None) -> d
         "stale_chains": stale_chains,
         "alerts_created": alerts_created,
         "status_by_chain": status_by_chain,
+    }
+
+
+def run_worthy_wallets_refresh(ctx: AppContext, *, include_free_feeds: bool = False) -> dict[str, Any]:
+    """Qualify worthy wallets from stored data and refresh opportunity research leads."""
+    report = discover_worthy_wallets(
+        ctx.repo,
+        min_score=55.0,
+        limit=25,
+        include_free_feeds=include_free_feeds,
+    )
+    opp_persisted: dict[str, int] = {}
+    for chain in ctx.settings.enabled_chains:
+        try:
+            ev = opportunities.evaluate(ctx.repo, chain)
+            cands = ev.get("candidates") or []
+            opp_persisted[chain] = opportunities.persist(ctx.repo, chain, cands) if cands else 0
+        except Exception as exc:
+            log.warning("opportunities_refresh_failed", chain=chain, error=str(exc))
+            opp_persisted[chain] = 0
+
+    w = ctx.settings.workers
+    wl_id = _ensure_watchlist(ctx, w.auto_promote_watchlist_name)
+    wl = ctx.repo.get_watchlist(wl_id)
+    existing = {(e.chain, e.address.lower()) for e in wl.entries}
+    remaining = max(0, w.auto_promote_max_watchlist_entries - len(wl.entries))
+    promoted = 0
+    for item in report.get("wallets", []):
+        if promoted >= min(w.auto_promote_max_per_run, remaining):
+            break
+        if item.get("tier") not in ("ELITE", "WORTHY"):
+            continue
+        chain = str(item["chain"])
+        addr = str(item["address"])
+        key = (chain, addr.lower())
+        if key in existing or is_known_noise_address(chain, addr) is not None:
+            continue
+        note = (
+            f"worthy-wallet ({item['tier']}, score={float(item['score']):.1f}, "
+            f"tokens={item['metrics'].get('distinct_tokens', 0)})"
+        )[:500]
+        try:
+            ctx.repo.add_watchlist_entry(wl_id, chain, addr, note)
+            existing.add(key)
+            promoted += 1
+        except (InvalidRecordError, BIPError):
+            continue
+
+    return {
+        "qualified_wallets": report["stats"]["qualified_count"],
+        "excluded_noise": report["stats"]["excluded_count"],
+        "tier_counts": report["tier_counts"],
+        "promoted": promoted,
+        "opportunities_persisted": opp_persisted,
     }

@@ -1682,3 +1682,58 @@ export type ClusterExpand = {
   chain: string; seed: string; rpc_calls: number; candidates_skipped_already_ingested: number;
   runs: { address: string; role: string; status?: string | null; rpc_calls?: number | null; message?: string | null }[];
 };
+
+export interface WorthyWalletItem {
+  chain: string;
+  address: string;
+  score: number;
+  tier: "ELITE" | "WORTHY" | "WATCH" | "NOISE";
+  qualified: boolean;
+  excluded: boolean;
+  exclusion_reasons: string[];
+  score_breakdown: {
+    early_entry_edge: number;
+    win_rate_profit_factor: number;
+    hold_discipline: number;
+    smart_money_cooccurrence: number;
+    clean_forensics_diversity: number;
+  };
+  metrics: {
+    distinct_tokens: number;
+    trade_count: number;
+    total_tx_count: number;
+    distinct_counterparties: number;
+    win_rate: number | null;
+    profit_factor: number | null;
+    median_hold_seconds: number | null;
+    wash_trade_ratio: number;
+    max_rug_risk_score: number;
+    sybil_cluster_id: number | null;
+    cooccurrence_peers?: number;
+    tokens: string[];
+  };
+  evidence: string[];
+  sources: string[];
+}
+
+export interface WorthyWalletsReport {
+  generated_at: string;
+  chain: string;
+  wallets: WorthyWalletItem[];
+  excluded_wallets: WorthyWalletItem[];
+  excluded_summary: Record<string, number>;
+  tier_counts: Record<string, number>;
+  stats: {
+    total_evaluated: number;
+    qualified_count: number;
+    returned_count: number;
+    excluded_count: number;
+    sybil_wallets_detected: number;
+  };
+  free_feeds?: {
+    enabled: boolean;
+    pools_scanned: number;
+    trades_seen: number;
+    errors: string[];
+  };
+}
