@@ -61,6 +61,8 @@ SOLANA_READ_METHODS = frozenset(
         "getSignaturesForAddress",
         "getTransaction",
         "getTokenAccountsByOwner",
+        "getAccountInfo",
+        "getMultipleAccounts",
         "getVersion",
         "getBlockHeight",
         "getLatestBlockhash",

@@ -399,6 +399,24 @@ def _continuous_training(ctx: AppContext) -> str:
             ctx.analysis_lock.release()
     else:
         parts.append("ranking: skipped (an analysis is running)")
+    # 5-role Unseen ML Suite: local data only, ~1 minute, artifacts overwritten in place.
+    if not ctx.train_lock.acquire(blocking=False):
+        parts.append("unseen_suite: skipped (a training run is in progress)")
+    else:
+        try:
+            from bip.ml.unseen_trainer import UnseenMLSuite
+
+            suite = UnseenMLSuite(ctx.repo, ctx.settings).train_all("ethereum")
+            statuses = [str(r.get("status")) for r in suite["roles"].values()]
+            parts.append(
+                f"unseen_suite: {statuses.count('trained')}/{len(statuses)} role(s) trained"
+            )
+        except MLUnavailableError:
+            parts.append("unseen_suite: skipped (the ML runtime is not installed)")
+        except Exception as exc:  # noqa: BLE001 - reported in the job detail
+            parts.append(f"unseen_suite: failed ({type(exc).__name__})")
+        finally:
+            ctx.train_lock.release()
     return "; ".join(parts)
 
 
@@ -707,6 +725,7 @@ def _free_data_enrichment(ctx: AppContext) -> str:
         f"wallets_enriched={wal['enriched']} (contracts={wal['contracts_found']}, eoas={wal['eoas_found']}), "
         f"high_vol_traced={traced_count}, pruned={pruned['snapshots_pruned']}"
     )
+
 
 def _web_intel_crawl(ctx: AppContext) -> str:
     if ctx.web_intel is None:

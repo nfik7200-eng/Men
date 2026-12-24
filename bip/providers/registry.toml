@@ -167,7 +167,7 @@ allowed_hosts = ["api.mainnet.solana.com", "api.mainnet-beta.solana.com"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getTokenAccountsByOwner", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 3.0
 rate_limit = "100 requests per 10 s per IP, 40 per 10 s per IP for a single RPC, 40 concurrent connections, 40 new connections per 10 s, 100 MB per 30 s (Solana clusters page, checked 2026-11-13). Not for production use."
 docs_url = "https://solana.com/docs/references/clusters"
@@ -193,7 +193,7 @@ allowed_hosts = ["solana-rpc.publicnode.com", ".publicnode.com"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 3.0
 rate_limit = "Not published; shared per-IP limits apply (third-party sources)."
 docs_url = "https://www.publicnode.com/"
@@ -220,7 +220,7 @@ allowed_hosts = ["mainnet.helius-rpc.com"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 5.0
 rate_limit = "Free: 1M credits/month, 10 RPC requests/s, 2 requests/s for DAS and Enhanced APIs; getBlock, getSignaturesForAddress and getTransaction are archival methods (depth not stated); standard WebSocket included with 5 connections (Helius plans and rate limits, checked 2026-11-13)."
 docs_url = "https://www.helius.dev/docs/rpc/quickstart"
@@ -245,7 +245,7 @@ allowed_hosts = ["solana-mainnet.g.alchemy.com"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 5.0
 rate_limit = "Free: 30M compute units/month, 300 CU/s (about 15 requests/s) (Alchemy pricing, checked 2026-11-13). Solana archive depth not stated."
 docs_url = "https://www.alchemy.com/docs"
@@ -270,7 +270,7 @@ allowed_hosts = [".quiknode.pro"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 5.0
 rate_limit = "Free trial: 10M API credits, 15 RPS (QuickNode pricing, via search)."
 docs_url = "https://www.quicknode.com/docs/solana"
@@ -660,7 +660,7 @@ allowed_hosts = ["mainnet.solana.validationcloud.io"]
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 4.0
 rate_limit = "Free: 50M compute units/month, 120 requests/s shared across the team; most Solana HTTP methods cost 30 CU (Validation Cloud billing and Solana overview, checked 2026-11-21)."
 docs_url = "https://docs.validationcloud.io/nodeapi"
@@ -686,7 +686,7 @@ archive = "no"
 enabled = true
 methods = ["getHealth", "getGenesisHash", "getSlot", "getBlock", "getBalance",
            "getSignaturesForAddress", "getTransaction", "getVersion", "getBlockHeight",
-           "getLatestBlockhash"]
+           "getLatestBlockhash", "getAccountInfo", "getMultipleAccounts"]
 client_rps = 2.0
 rate_limit = "Service-plans page: Public and Freemium about 1,800 requests/minute for Solana; Freemium 200M credits/month, Solana 500 credits/request under premium charging (Ankr service plans, checked 2026-11-21)."
 docs_url = "https://www.ankr.com/docs/rpc-service/"
