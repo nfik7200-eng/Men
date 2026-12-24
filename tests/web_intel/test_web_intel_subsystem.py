@@ -555,3 +555,321 @@ def test_retry_handling_and_structured_failure_logs(tmp_path: Path) -> None:
         assert scrapy_failures["failure_count"] == 2
 
     engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Relevance filter & bounded storage retention
+# ---------------------------------------------------------------------------
+
+from sqlalchemy import func  # noqa: E402
+
+from bip.web_intel.relevance import assess_relevance  # noqa: E402
+from bip.web_intel.retention import prune_storage, storage_summary  # noqa: E402
+
+_BOILERPLATE = """<!doctype html>
+<html><head><title>About Our Company</title>
+<meta name="description" content="Contact, careers, and cookie information." /></head>
+<body>
+<nav><a href="/">Home</a> <a href="/about">About</a> <a href="/contact">Contact</a></nav>
+<h1>About Our Company</h1>
+<p>We are a family business founded in 1998 selling handmade wooden furniture.</p>
+<p>Visit our showroom Monday to Friday. Read our privacy policy and cookie notice.</p>
+<footer>All rights reserved. Terms of service. Subscribe to our newsletter.</footer>
+</body></html>"""
+
+
+def _install_extra_pages(site: _FixtureSite) -> dict[str, int]:
+    """Add boilerplate, long relevant, and frequently-changing relevant pages to the fixture."""
+    state = {"changing_version": 1}
+    original = site.server.RequestHandlerClass
+
+    class ExtraHandler(original):  # type: ignore[misc, valid-type]
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path == "/about/company.html":
+                self._send(200, "text/html; charset=utf-8", _BOILERPLATE)
+                return
+            if path == "/docs/long.html":
+                filler = " ".join(
+                    f"Paragraph {i}: the Ethereum smart contract and validator details."
+                    for i in range(1500)
+                )
+                self._send(
+                    200,
+                    "text/html; charset=utf-8",
+                    "<html><head><title>Ethereum Protocol Reference</title></head><body>"
+                    f"<h1>Ethereum Protocol Reference</h1><p>{filler}</p>"
+                    "<p>Contract 0x1f9840a85d5af5bf1d1762f925bdaddc4201f984 on Uniswap.</p>"
+                    "</body></html>",
+                )
+                return
+            if path == "/advisories/changing.html":
+                v = state["changing_version"]
+                self._send(
+                    200,
+                    "text/html; charset=utf-8",
+                    "<html><head><title>Bridge Exploit Advisory Updates</title></head><body>"
+                    f"<h1>Bridge exploit advisory</h1><p>Revision {v}: attacker wallet "
+                    f"{ETH_WALLET} moved drained funds through Uniswap.</p></body></html>",
+                )
+                return
+            super().do_GET()
+
+    site.server.RequestHandlerClass = ExtraHandler
+    return state
+
+
+def _core_counts(engine: Any) -> dict[str, int]:
+    out: dict[str, int] = {}
+    with engine.connect() as conn:
+        for t in (
+            schema.wallets,
+            schema.watchlist_entries,
+            schema.wallet_labels,
+            schema.entities,
+        ):
+            out[t.name] = int(conn.execute(select(func.count()).select_from(t)).scalar_one())
+    return out
+
+
+def _source_payload(key: str, base: str, seeds: list[str]) -> dict[str, Any]:
+    return {
+        "source_key": key,
+        "name": key,
+        "category": "general",
+        "base_url": base,
+        "seed_urls": [f"{base}{s}" for s in seeds],
+        "allowed_domains": ["127.0.0.1"],
+        "render_mode": "http",
+        "respect_robots_txt": True,
+        "rate_limit_rps": 5.0,
+        "max_depth": 0,
+        "request_budget": 10,
+        "enabled": True,
+    }
+
+
+def test_relevance_gate_rules() -> None:
+    assert not assess_relevance(
+        title="About Our Company",
+        description="Contact and careers",
+        text="We sell handmade wooden furniture. Privacy policy and cookie notice.",
+    ).relevant
+    assert not assess_relevance(
+        title="Cookie notice", description=None, text="This site uses cookies. Ethereum."
+    ).relevant  # a single stray keyword is not enough
+    assert assess_relevance(
+        title="Advisory", description=None, text="The bridge exploit drained funds."
+    ).relevant
+    assert assess_relevance(
+        title="x", description=None, text="nothing here", entities=[object()]
+    ).relevant
+    assert assess_relevance(
+        title="Team",
+        description=None,
+        text="Profile of northwind labs team",
+        watch_terms=("northwind labs",),
+    ).relevant
+
+
+def test_irrelevant_pages_skipped_and_relevant_pages_capped(tmp_path: Path) -> None:
+    settings = load_settings(data_root=tmp_path / "data", env="test")
+    assert settings.web_intel.require_relevance is True
+    engine = create_db_engine(settings)
+    repo = Repository(engine)
+    svc = WebIntelService(
+        repo, settings, llm_provider=_FakeLLM(available=False), allow_private_hosts=True
+    )
+    with _FixtureSite() as site:
+        _install_extra_pages(site)
+        svc.upsert_source(
+            _source_payload(
+                "relevance_fixture",
+                site.base_url,
+                ["/about/company.html", "/docs/long.html", "/docs/protocol.html"],
+            )
+        )
+        run = svc.crawl_source("relevance_fixture", engine_override="http")
+        assert run["pages_skipped_irrelevant"] == 1
+        assert "relevance_skipped:1" in run["notes"]
+
+        with engine.connect() as conn:
+            urls = [
+                r[0] for r in conn.execute(select(schema.web_intel_documents.c.canonical_url)).all()
+            ]
+            assert not any("/about/company.html" in u for u in urls)
+            assert any("/docs/long.html" in u for u in urls)
+            rows = conn.execute(
+                select(
+                    schema.web_intel_documents.c.url,
+                    schema.web_intel_documents.c.text_content,
+                    schema.web_intel_documents.c.raw_evidence_excerpt,
+                )
+            ).all()
+            for row in rows:
+                assert len(row.text_content) <= settings.web_intel.max_body_text_chars
+                assert (
+                    len(row.raw_evidence_excerpt) <= settings.web_intel.max_evidence_excerpt_chars
+                )
+                assert "<html" not in row.raw_evidence_excerpt.lower()
+                assert "<p>" not in row.raw_evidence_excerpt.lower()
+            long_row = next(r for r in rows if "/docs/long.html" in r.url)
+            assert len(long_row.text_content) == settings.web_intel.max_body_text_chars
+            excerpts = conn.execute(select(schema.web_intel_document_versions.c.text_excerpt)).all()
+            assert excerpts
+            assert all(len(e[0]) <= settings.web_intel.max_text_excerpt_chars for e in excerpts)
+    engine.dispose()
+
+
+def test_version_history_bounded_and_prune_storage_safe(tmp_path: Path) -> None:
+    settings = load_settings(data_root=tmp_path / "data", env="test")
+    engine = create_db_engine(settings)
+    repo = Repository(engine)
+    _seed_bip_entities(repo)
+    svc = WebIntelService(
+        repo, settings, llm_provider=_FakeLLM(available=False), allow_private_hosts=True
+    )
+    max_versions = settings.web_intel.max_versions_per_document
+    with _FixtureSite() as site:
+        state = _install_extra_pages(site)
+        svc.upsert_source(
+            _source_payload("versions_fixture", site.base_url, ["/advisories/changing.html"])
+        )
+        for v in range(1, max_versions + 4):
+            state["changing_version"] = v
+            run = svc.crawl_source("versions_fixture", engine_override="http")
+            assert run["pages_fetched"] == 1
+
+    with engine.connect() as conn:
+        doc = conn.execute(select(schema.web_intel_documents)).first()
+        assert doc is not None
+        assert doc.version_count == max_versions + 3
+        versions = conn.execute(
+            select(schema.web_intel_document_versions.c.version_number).where(
+                schema.web_intel_document_versions.c.document_id == doc.id
+            )
+        ).all()
+        nums = sorted(int(v[0]) for v in versions)
+        assert len(nums) == max_versions
+        assert nums == list(range(max_versions + 4 - max_versions, max_versions + 4))
+
+    core_before = _core_counts(engine)
+    assert core_before["wallets"] == 2
+
+    # Insert excess history directly: old versions + old/excess runs + oversized failure logs.
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    with engine.begin() as conn:
+        src_id = int(conn.execute(select(schema.web_intel_sources.c.id)).first()[0])
+        for i in range(8):
+            conn.execute(
+                insert(schema.web_intel_document_versions).values(
+                    document_id=int(doc.id),
+                    crawl_run_id=None,
+                    version_number=100 + i,
+                    content_hash="f" * 64,
+                    title="dup",
+                    text_excerpt="x" * 5000,
+                    diff_summary="dup",
+                    captured_at=now,
+                )
+            )
+        for i in range(5):
+            conn.execute(
+                insert(schema.web_intel_crawl_runs).values(
+                    source_id=src_id,
+                    engine="http",
+                    status="completed",
+                    pages_fetched=0,
+                    pages_unchanged=0,
+                    pages_changed=0,
+                    pages_blocked=0,
+                    entities_extracted=0,
+                    error_summary=None,
+                    failure_logs_json='[{"message": "' + "m" * 1000 + '"}]',
+                    started_at=now - timedelta(days=90 + i),
+                    finished_at=now - timedelta(days=90 + i),
+                )
+            )
+    # stale temp file
+    tmp_dir = Path(settings.resolved_temp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    stale = tmp_dir / "stale-download.tmp"
+    stale.write_bytes(b"z" * 2048)
+    import os
+
+    old_ts = (now - timedelta(days=30)).timestamp()
+    os.utime(stale, (old_ts, old_ts))
+    fresh = tmp_dir / "fresh.tmp"
+    fresh.write_bytes(b"y" * 10)
+
+    summary = storage_summary(engine, settings)
+    assert summary["web_intel_rows"]["web_intel_documents"] == 1
+
+    dry = prune_storage(engine, settings, dry_run=True)
+    assert dry["dry_run"] is True
+    assert dry["actions"]["document_versions_excess"]["rows"] >= 8
+    assert dry["actions"]["crawl_runs_expired"]["rows"] == 5
+    assert dry["actions"]["temp_files_expired"]["rows"] == 1
+    assert dry["protected_core_unchanged"] is True
+    assert stale.exists()
+    with engine.connect() as conn:
+        assert (
+            int(
+                conn.execute(
+                    select(func.count()).select_from(schema.web_intel_document_versions)
+                ).scalar_one()
+            )
+            == max_versions + 8
+        )
+
+    applied = prune_storage(engine, settings, dry_run=False)
+    assert applied["dry_run"] is False
+    assert applied["protected_core_unchanged"] is True
+    assert _core_counts(engine) == core_before
+    assert not stale.exists()
+    assert fresh.exists()
+    with engine.connect() as conn:
+        versions = conn.execute(
+            select(
+                schema.web_intel_document_versions.c.version_number,
+                schema.web_intel_document_versions.c.text_excerpt,
+            )
+        ).all()
+        assert len(versions) == max_versions
+        assert sorted(int(v[0]) for v in versions) == list(range(103, 108))
+        assert all(len(v[1]) <= settings.web_intel.max_text_excerpt_chars for v in versions)
+        old_runs = conn.execute(
+            select(func.count())
+            .select_from(schema.web_intel_crawl_runs)
+            .where(schema.web_intel_crawl_runs.c.started_at < now - timedelta(days=60))
+        ).scalar_one()
+        assert int(old_runs) == 0
+        assert (
+            int(
+                conn.execute(
+                    select(func.count()).select_from(schema.web_intel_documents)
+                ).scalar_one()
+            )
+            == 1
+        )
+
+    again = prune_storage(engine, settings, dry_run=True)
+    assert again["rows_affected"] == 0
+    engine.dispose()
+
+
+def test_storage_endpoints_via_api(tmp_path: Path) -> None:
+    settings = load_settings(data_root=tmp_path / "data", env="test")
+    engine = create_db_engine(settings)
+    app = create_app(settings, engine=engine)
+    with TestClient(app) as client:
+        r = client.get("/api/v1/web-intel/storage")
+        assert r.status_code == 200
+        body = r.json()
+        assert "top_tables" in body and body["retention_policy"]["max_versions_per_document"] == 5
+        r = client.post("/api/v1/web-intel/storage/prune")
+        assert r.status_code == 200
+        assert r.json()["dry_run"] is True
+    engine.dispose()

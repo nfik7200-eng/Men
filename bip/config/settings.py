@@ -742,6 +742,33 @@ class WebIntelSettings(BaseModel):
     ai_enrichment_enabled: bool = True
     ai_timeout_s: Annotated[float, Field(gt=0, le=60)] = 20.0
 
+    # --- Relevance filter & bounded storage retention (lean storage) ---
+    require_relevance: bool = True
+    """Only persist crawled pages carrying a BIP-relevant signal (crypto entities, BIP
+    correlation/watchlist hits, goal keywords, watchlist/label terms). Irrelevant
+    boilerplate/navigation pages are skipped and only counted."""
+    relevance_min_keyword_hits: Annotated[int, Field(ge=1, le=10)] = 2
+    """Distinct goal-keyword hits needed for a page without extracted crypto entities."""
+    max_body_text_chars: Annotated[int, Field(ge=1_000, le=200_000)] = 32_000
+    """Cap on stored extracted text_content per document (raw HTML is never stored)."""
+    max_text_excerpt_chars: Annotated[int, Field(ge=200, le=20_000)] = 1_500
+    """Cap on text_excerpt stored per historical document version."""
+    max_evidence_excerpt_chars: Annotated[int, Field(ge=200, le=32_768)] = 4_000
+    """Cap on the compact (markup-free) evidence excerpt stored per document."""
+    max_links_stored: Annotated[int, Field(ge=0, le=2_000)] = 100
+    """Cap on outbound links stored per document."""
+    max_versions_per_document: Annotated[int, Field(ge=1, le=100)] = 5
+    """Historical versions retained per document; older versions are pruned automatically."""
+    max_failure_logs_per_run: Annotated[int, Field(ge=1, le=1_000)] = 50
+    """Maximum structured failure-log entries stored per crawl run."""
+    max_failure_message_chars: Annotated[int, Field(ge=50, le=5_000)] = 300
+    max_crawl_runs_retained: Annotated[int, Field(ge=1, le=100_000)] = 100
+    """Keep at most this many most-recent crawl runs."""
+    crawl_run_retention_days: Annotated[int, Field(ge=1, le=3_650)] = 30
+    """Crawl runs older than this many days are pruned (never runs still 'running')."""
+    temp_file_retention_days: Annotated[int, Field(ge=1, le=3_650)] = 7
+    """Temporary/cache files older than this in temp/cache dirs are eligible for pruning."""
+
 
 class SourcesSettings(BaseModel):
     """Keyed REST integrations (``BIP_SOURCES__*``): CoinGecko, Etherscan V2, Dune.

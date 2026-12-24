@@ -135,6 +135,25 @@ def trigger_web_intel_crawl(
     return {"run": result}
 
 
+@router.get("/storage")
+def web_intel_storage_summary(ctx: Context) -> J:
+    """Read-only storage footprint summary: DB size, top tables, data-root dirs, retention policy."""
+    from bip.web_intel.retention import storage_summary
+
+    return storage_summary(ctx.repo.engine, ctx.settings)
+
+
+@router.post("/storage/prune")
+def web_intel_storage_prune(ctx: WritableContext, dry_run: bool = True) -> J:
+    """Prune excess web-intel versions/runs and stale temp files (dry-run by default).
+
+    Never touches wallets, watchlist entries, wallet labels, entities, ML models, or backups.
+    """
+    from bip.web_intel.retention import prune_storage
+
+    return prune_storage(ctx.repo.engine, ctx.settings, dry_run=dry_run)
+
+
 @router.get("/runs")
 def list_web_intel_runs(
     ctx: Context,

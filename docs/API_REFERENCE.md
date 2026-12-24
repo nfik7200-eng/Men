@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-248 routes in 23 groups.
+250 routes in 23 groups.
 
 ### auth
 
@@ -1567,6 +1567,8 @@ Parameters: `feed` (query): null or string (len<=500); `limit` (query): integer 
 | GET | `/api/v1/web-intel/sources` | viewer | List Web Intel Sources: List registered public web intelligence sources. |
 | POST | `/api/v1/web-intel/sources` | admin | Upsert Web Intel Source: Create or update a configurable web intelligence source. |
 | PATCH | `/api/v1/web-intel/sources/{source_key}` | admin | Patch Web Intel Source: Update fields on an existing web intelligence source. |
+| GET | `/api/v1/web-intel/storage` | viewer | Web Intel Storage Summary: Read-only storage footprint summary: DB size, top tables, data-root dirs, retention policy. |
+| POST | `/api/v1/web-intel/storage/prune` | admin | Web Intel Storage Prune: Prune excess web-intel versions/runs and stale temp files (dry-run by default). |
 
 <details><summary><code>GET /api/v1/web-intel/correlate/{chain}/{address}</code></summary>
 
@@ -1627,5 +1629,11 @@ Body (`*` required): `source_key` *: string (len>=2, len<=100); `name` *: string
 Parameters: `source_key` (path, required): string (len>=2, len<=100)
 
 Body (`*` required): `name`: null or string (len>=1, len<=200); `category`: `docs` | `security_advisory` | `incident_report` | `feed` | `general` or null; `base_url`: null or string (len>=8, len<=1000); `seed_urls`: list of string or null; `feed_urls`: list of string or null; `sitemap_urls`: list of string or null; `allowed_domains`: list of string or null; `allow_patterns`: list of string or null; `deny_patterns`: list of string or null; `selectors`: null or object; `render_mode`: `scrapy` | `http` | `playwright` or null; `respect_robots_txt`: boolean or null; `rate_limit_rps`: null or number (<=5.0); `max_depth`: integer (>=0.0, <=5.0) or null; `request_budget`: integer (>=1.0, <=200.0) or null; `schedule_minutes`: integer (>=15.0, <=10080.0) or null; `enabled`: boolean or null
+
+</details>
+
+<details><summary><code>POST /api/v1/web-intel/storage/prune</code></summary>
+
+Parameters: `dry_run` (query): boolean
 
 </details>

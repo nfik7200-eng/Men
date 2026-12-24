@@ -8,7 +8,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Engine, and_, desc, insert, select, text, update
+from sqlalchemy import Engine, and_, delete, desc, insert, select, text, update
 
 from bip.config.settings import Environment, Settings
 from bip.db import schema
@@ -24,6 +24,12 @@ from bip.web_intel.correlator import correlate_entity
 from bip.web_intel.crawler import execute_crawl
 from bip.web_intel.extractors import extract_crypto_entities, extract_html
 from bip.web_intel.registry import seed_default_sources, serialize_source_row
+from bip.web_intel.relevance import (
+    assess_relevance,
+    compact_evidence_excerpt,
+    normalize_watch_terms,
+)
+from bip.web_intel.retention import trim_failure_logs
 
 
 def _sha256_text(value: str) -> str:
@@ -81,6 +87,75 @@ class WebIntelService:
                     text("ALTER TABLE web_intel_crawl_runs ADD COLUMN failure_logs_json TEXT")
                 )
         self._failure_col_checked = True
+
+    # ------------------------------------------------------------- relevance & retention
+
+    def _load_watch_terms(self) -> tuple[str, ...]:
+        """Read-only load of watchlist names/notes and non-generic wallet label terms."""
+        terms: list[str | None] = []
+        try:
+            with self._engine.connect() as conn:
+                for row in conn.execute(
+                    text("SELECT name, description FROM watchlists LIMIT 500")
+                ).all():
+                    terms.extend([row[0], row[1]])
+                for row in conn.execute(
+                    text("SELECT note FROM watchlist_entries WHERE note IS NOT NULL LIMIT 2000")
+                ).all():
+                    terms.append(row[0])
+                for row in conn.execute(
+                    text(
+                        "SELECT DISTINCT label FROM wallet_labels "
+                        "WHERE label IS NOT NULL AND dimension != 'account_type' LIMIT 2000"
+                    )
+                ).all():
+                    terms.append(row[0])
+        except Exception:
+            return ()
+        return normalize_watch_terms(terms)
+
+    def _prune_document_versions(self, conn: Any, doc_id: int) -> int:
+        """Keep only the newest max_versions_per_document versions for a document."""
+        keep = int(self._wi.max_versions_per_document)
+        v = schema.web_intel_document_versions
+        ids = [
+            int(r[0])
+            for r in conn.execute(
+                select(v.c.id)
+                .where(v.c.document_id == doc_id)
+                .order_by(desc(v.c.version_number))
+                .offset(keep)
+            ).all()
+        ]
+        if ids:
+            conn.execute(delete(v).where(v.c.id.in_(ids)))
+        return len(ids)
+
+    def enforce_run_retention(self, conn: Any, *, now: datetime | None = None) -> int:
+        """Delete finished crawl runs beyond the count cap or older than the day window."""
+        now = now or datetime.now(UTC)
+        r = schema.web_intel_crawl_runs
+        keep = int(self._wi.max_crawl_runs_retained)
+        cutoff = now - timedelta(days=int(self._wi.crawl_run_retention_days))
+        rows = conn.execute(
+            select(r.c.id, r.c.started_at, r.c.status).order_by(desc(r.c.started_at), desc(r.c.id))
+        ).all()
+        doomed: set[int] = set()
+        for idx, row in enumerate(rows):
+            if row.status == "running":
+                continue
+            if idx >= keep:
+                doomed.add(int(row.id))
+                continue
+            started = row.started_at
+            if started is not None:
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=UTC)
+                if started < cutoff:
+                    doomed.add(int(row.id))
+        if doomed:
+            conn.execute(delete(r).where(r.c.id.in_(sorted(doomed))))
+        return len(doomed)
 
     # ------------------------------------------------------------- source registry
 
@@ -247,6 +322,8 @@ class WebIntelService:
         pages_changed = 0
         pages_blocked = 0
         entities_extracted = 0
+        pages_skipped_irrelevant = 0
+        watch_terms = self._load_watch_terms() if self._wi.require_relevance else ()
         notes: list[str] = []
         failure_logs: list[dict[str, Any]] = []
 
@@ -280,7 +357,9 @@ class WebIntelService:
                     access_reason = chk.reason
 
                 now = datetime.now(UTC)
-                raw_excerpt = body[: self._wi.max_raw_evidence_bytes]
+                raw_excerpt = compact_evidence_excerpt(
+                    body, "", int(self._wi.max_evidence_excerpt_chars)
+                )
 
                 if access_status != "ok":
                     pages_blocked += 1
@@ -312,7 +391,7 @@ class WebIntelService:
                             "metadata_json": json.dumps({"access_reason": access_reason}),
                             "links_json": "[]",
                             "tables_json": "[]",
-                            "raw_evidence_excerpt": raw_excerpt[:4096],
+                            "raw_evidence_excerpt": raw_excerpt,
                             "content_hash": _sha256_text(
                                 f"{access_status}:{http_status}:{raw_url}"
                             ),
@@ -349,6 +428,44 @@ class WebIntelService:
                 published_at = extracted.published_at or feed_meta.get("published_at")
                 text_content = extracted.text_content
                 content_hash = _sha256_text(f"{title or ''}\n{text_content}")
+
+                gate_entities = extract_crypto_entities(text_content, extracted.tables)
+                if self._wi.require_relevance:
+                    correlated = False
+                    if gate_entities:
+                        with self._engine.connect() as conn:
+                            for ent in gate_entities:
+                                c = correlate_entity(
+                                    conn,
+                                    chain=ent.chain,
+                                    entity_type=ent.entity_type,
+                                    normalized_value=ent.normalized_value,
+                                )
+                                if (
+                                    c.correlated_wallet_id is not None
+                                    or c.correlated_entity_id is not None
+                                    or c.on_watchlist
+                                ):
+                                    correlated = True
+                                    break
+                    decision = assess_relevance(
+                        title=title,
+                        description=description,
+                        text=text_content,
+                        entities=gate_entities,
+                        correlated=correlated,
+                        watch_terms=watch_terms,
+                        min_keyword_hits=int(self._wi.relevance_min_keyword_hits),
+                    )
+                    if not decision.relevant:
+                        pages_skipped_irrelevant += 1
+                        continue
+
+                stored_text = text_content[: int(self._wi.max_body_text_chars)]
+                stored_links = list(extracted.links)[: int(self._wi.max_links_stored)]
+                evidence_excerpt = compact_evidence_excerpt(
+                    body, text_content, int(self._wi.max_evidence_excerpt_chars)
+                )
 
                 with self._engine.begin() as conn:
                     existing_doc = conn.execute(
@@ -404,11 +521,11 @@ class WebIntelService:
                                     description=description,
                                     author=author,
                                     published_at=published_at,
-                                    text_content=text_content,
+                                    text_content=stored_text,
                                     metadata_json=json.dumps(extracted.metadata),
-                                    links_json=json.dumps(extracted.links),
+                                    links_json=json.dumps(stored_links),
                                     tables_json=json.dumps(extracted.tables),
-                                    raw_evidence_excerpt=raw_excerpt,
+                                    raw_evidence_excerpt=evidence_excerpt,
                                     content_hash=content_hash,
                                     version_count=1,
                                     ai_summary=ai_res.summary,
@@ -437,11 +554,11 @@ class WebIntelService:
                                 description=description,
                                 author=author,
                                 published_at=published_at,
-                                text_content=text_content,
+                                text_content=stored_text,
                                 metadata_json=json.dumps(extracted.metadata),
-                                links_json=json.dumps(extracted.links),
+                                links_json=json.dumps(stored_links),
                                 tables_json=json.dumps(extracted.tables),
-                                raw_evidence_excerpt=raw_excerpt,
+                                raw_evidence_excerpt=evidence_excerpt,
                                 content_hash=content_hash,
                                 version_count=version_num,
                                 ai_summary=ai_res.summary,
@@ -458,18 +575,19 @@ class WebIntelService:
                             version_number=version_num,
                             content_hash=content_hash,
                             title=title,
-                            text_excerpt=text_content[:4000],
+                            text_excerpt=stored_text[: int(self._wi.max_text_excerpt_chars)],
                             diff_summary=diff_text,
                             captured_at=now,
                         )
                     )
+                    self._prune_document_versions(conn, doc_id)
 
                     self._sync_fts(
                         conn,
                         document_id=doc_id,
                         title=title,
                         description=description,
-                        text_content=text_content,
+                        text_content=stored_text,
                         ai_summary=ai_res.summary,
                     )
 
@@ -528,6 +646,13 @@ class WebIntelService:
                 final_status = "partial"
 
             finished_at = datetime.now(UTC)
+            stored_failure_logs = trim_failure_logs(
+                failure_logs,
+                int(self._wi.max_failure_logs_per_run),
+                int(self._wi.max_failure_message_chars),
+            )
+            if pages_skipped_irrelevant:
+                notes.append(f"relevance_skipped:{pages_skipped_irrelevant}")
             with self._engine.begin() as conn:
                 conn.execute(
                     update(schema.web_intel_crawl_runs)
@@ -541,7 +666,7 @@ class WebIntelService:
                         pages_blocked=pages_blocked,
                         entities_extracted=entities_extracted,
                         error_summary="; ".join(notes) if notes else None,
-                        failure_logs_json=json.dumps(failure_logs),
+                        failure_logs_json=json.dumps(stored_failure_logs),
                         finished_at=finished_at,
                     )
                 )
@@ -550,6 +675,7 @@ class WebIntelService:
                     .where(schema.web_intel_sources.c.id == int(source["id"]))
                     .values(last_crawled_at=finished_at, updated_at=finished_at)
                 )
+                self.enforce_run_retention(conn, now=finished_at)
             return {
                 "run_id": run_id,
                 "source_key": source_key,
@@ -561,8 +687,10 @@ class WebIntelService:
                 "pages_blocked": pages_blocked,
                 "entities_extracted": entities_extracted,
                 "notes": notes,
+                "pages_skipped_irrelevant": pages_skipped_irrelevant,
                 "failure_count": len(failure_logs),
-                "failure_logs": failure_logs,
+                "failure_logs": stored_failure_logs,
+                "failure_logs_truncated": len(failure_logs) > len(stored_failure_logs),
                 "started_at": started_at.isoformat(),
                 "finished_at": finished_at.isoformat(),
             }
