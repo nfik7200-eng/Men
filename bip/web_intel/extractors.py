@@ -7,6 +7,7 @@ verification_status="unverified" until independently corroborated.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -277,6 +278,20 @@ def parse_sitemap(xml_text: str) -> tuple[list[str], list[str]]:
     return page_urls, child_sitemaps
 
 
+def feed_entry_synthetic_url(feed_url: str, item: dict[str, Any]) -> str:
+    """Build a stable synthetic URL for an RSS/Atom entry that has no individual link.
+
+    Uses a SHA-256 digest of the entry guid/title/published date (never Python's
+    per-process randomized ``hash()``) so the same entry maps to the same
+    ``<feed_url>#item-<id>`` URL across crawl runs.
+    """
+    basis = "|".join(str(item.get(k) or "").strip() for k in ("guid", "title", "published_at"))
+    if not basis.strip("|"):
+        basis = str(item.get("summary") or "")
+    digest = hashlib.sha256(basis.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    return f"{feed_url}#item-{digest}"
+
+
 def parse_feed(xml_text: str) -> list[dict[str, str | None]]:
     """Parse RSS 2.0 or Atom XML feed into normalized item dicts."""
     items: list[dict[str, str | None]] = []
@@ -290,7 +305,7 @@ def parse_feed(xml_text: str) -> list[dict[str, str | None]]:
         for entry in root:
             if entry.tag.rsplit("}", 1)[-1].lower() != "entry":
                 continue
-            title = summary = link = published = author = None
+            title = summary = link = published = author = guid = None
             for child in entry:
                 ctag = child.tag.rsplit("}", 1)[-1].lower()
                 if ctag == "title" and child.text:
@@ -303,6 +318,8 @@ def parse_feed(xml_text: str) -> list[dict[str, str | None]]:
                         link = href.strip()
                 elif ctag in {"published", "updated"} and child.text and not published:
                     published = child.text.strip()
+                elif ctag == "id" and child.text:
+                    guid = child.text.strip()
                 elif ctag == "author":
                     for sub in child:
                         if sub.tag.rsplit("}", 1)[-1].lower() == "name" and sub.text:
@@ -315,13 +332,14 @@ def parse_feed(xml_text: str) -> list[dict[str, str | None]]:
                         "summary": summary,
                         "published_at": published,
                         "author": author,
+                        "guid": guid,
                     }
                 )
     else:
         for item in root.iter():
             if item.tag.rsplit("}", 1)[-1].lower() != "item":
                 continue
-            title = summary = link = published = author = None
+            title = summary = link = published = author = guid = None
             for child in item:
                 ctag = child.tag.rsplit("}", 1)[-1].lower()
                 if ctag == "title" and child.text:
@@ -334,6 +352,8 @@ def parse_feed(xml_text: str) -> list[dict[str, str | None]]:
                     published = child.text.strip()
                 elif ctag in {"author", "creator"} and child.text:
                     author = child.text.strip()
+                elif ctag == "guid" and child.text:
+                    guid = child.text.strip()
             if link or title:
                 items.append(
                     {
@@ -342,6 +362,7 @@ def parse_feed(xml_text: str) -> list[dict[str, str | None]]:
                         "summary": summary,
                         "published_at": published,
                         "author": author,
+                        "guid": guid,
                     }
                 )
     return items

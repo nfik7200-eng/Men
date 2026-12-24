@@ -22,7 +22,7 @@ from scrapy.exceptions import IgnoreRequest
 from scrapy.http import Request, Response
 
 from bip.web_intel.compliance import canonicalize_url, url_matches_rules
-from bip.web_intel.extractors import parse_feed, parse_sitemap
+from bip.web_intel.extractors import feed_entry_synthetic_url, parse_feed, parse_sitemap
 
 
 class BipWebIntelSpider(scrapy.Spider):
@@ -176,7 +176,7 @@ class BipWebIntelSpider(scrapy.Spider):
                 )
             elif item.get("title"):
                 # Store feed entry directly when it has no crawlable link
-                synth_url = f"{response.url}#item-{abs(hash(item['title']))}"
+                synth_url = feed_entry_synthetic_url(response.url, item)
                 self._emit(
                     {
                         "url": synth_url,

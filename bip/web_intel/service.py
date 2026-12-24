@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -30,6 +31,21 @@ from bip.web_intel.relevance import (
     normalize_watch_terms,
 )
 from bip.web_intel.retention import trim_failure_logs
+
+# In-process per-source crawl locks (source_key -> lock). Cross-process / cross-worker
+# overlap is additionally guarded by the DB check for an active status='running' run.
+_SOURCE_CRAWL_LOCKS: dict[str, threading.Lock] = {}
+_SOURCE_CRAWL_LOCKS_GUARD = threading.Lock()
+STALE_RUNNING_RUN_MINUTES = 10
+
+
+def _source_crawl_lock(source_key: str) -> threading.Lock:
+    with _SOURCE_CRAWL_LOCKS_GUARD:
+        lock = _SOURCE_CRAWL_LOCKS.get(source_key)
+        if lock is None:
+            lock = threading.Lock()
+            _SOURCE_CRAWL_LOCKS[source_key] = lock
+        return lock
 
 
 def _sha256_text(value: str) -> str:
@@ -276,6 +292,104 @@ class WebIntelService:
         except Exception:
             pass
 
+    @staticmethod
+    def _skipped_result(
+        source_key: str, source: dict[str, Any], *, reason: str, active_run_id: int | None
+    ) -> dict[str, Any]:
+        return {
+            "run_id": None,
+            "source_key": source_key,
+            "engine": str(source.get("render_mode") or ""),
+            "status": "skipped_already_running",
+            "skip_reason": reason,
+            "active_run_id": active_run_id,
+            "pages_fetched": 0,
+            "pages_unchanged": 0,
+            "pages_changed": 0,
+            "pages_blocked": 0,
+            "entities_extracted": 0,
+            "notes": [f"skipped_already_running:{reason}"],
+            "pages_skipped_irrelevant": 0,
+            "failure_count": 0,
+            "failure_logs": [],
+            "failure_logs_truncated": False,
+            "started_at": None,
+            "finished_at": None,
+        }
+
+    def _claim_run(
+        self,
+        source: dict[str, Any],
+        requested_engine: str,
+        started_at: datetime,
+    ) -> tuple[int | None, int | None]:
+        """Atomically insert a 'running' run unless this source already has an active one.
+
+        Returns (run_id, None) on success or (None, active_run_id) when another crawl of the
+        same source is still running. Runs left 'running' for more than
+        STALE_RUNNING_RUN_MINUTES (e.g. after a crash) are marked failed so they never
+        deadlock the source forever.
+        """
+        runs = schema.web_intel_crawl_runs
+        stale_before = started_at - timedelta(minutes=STALE_RUNNING_RUN_MINUTES)
+        with self._engine.connect() as conn:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            try:
+                active_id: int | None = None
+                for row in conn.execute(
+                    select(runs.c.id, runs.c.started_at).where(
+                        runs.c.source_id == int(source["id"]), runs.c.status == "running"
+                    )
+                ).all():
+                    started = row.started_at
+                    if isinstance(started, str):
+                        try:
+                            started = datetime.fromisoformat(started)
+                        except ValueError:
+                            started = None
+                    if started is not None and started.tzinfo is None:
+                        started = started.replace(tzinfo=UTC)
+                    if started is None or started < stale_before:
+                        conn.execute(
+                            update(runs)
+                            .where(runs.c.id == row.id)
+                            .values(
+                                status="failed",
+                                error_summary="stale_running_run_marked_failed",
+                                finished_at=started_at,
+                            )
+                        )
+                        continue
+                    active_id = int(row.id)
+                if active_id is not None:
+                    conn.commit()
+                    return None, active_id
+                run_id = int(
+                    conn.execute(
+                        insert(runs)
+                        .values(
+                            source_id=int(source["id"]),
+                            engine=requested_engine,
+                            status="running",
+                            pages_fetched=0,
+                            pages_unchanged=0,
+                            pages_changed=0,
+                            pages_blocked=0,
+                            entities_extracted=0,
+                            error_summary=None,
+                            failure_logs_json="[]",
+                            started_at=started_at,
+                            finished_at=None,
+                        )
+                        .returning(runs.c.id)
+                    ).scalar_one()
+                )
+                conn.commit()
+                return run_id, None
+            except Exception:
+                conn.rollback()
+                raise
+
     def crawl_source(
         self,
         source_key: str,
@@ -283,10 +397,34 @@ class WebIntelService:
         engine_override: str | None = None,
         request_budget_override: int | None = None,
     ) -> dict[str, Any]:
+        """Crawl one source, skipping cleanly if the same source is already being crawled."""
         self._ensure_failure_logs_column()
         source = self.get_source(source_key)
         if source is None:
             raise KeyError(f"unknown web_intel source: {source_key}")
+        lock = _source_crawl_lock(source_key)
+        if not lock.acquire(blocking=False):
+            return self._skipped_result(
+                source_key, source, reason="in_process_lock_held", active_run_id=None
+            )
+        try:
+            return self._crawl_source_locked(
+                source_key,
+                source,
+                engine_override=engine_override,
+                request_budget_override=request_budget_override,
+            )
+        finally:
+            lock.release()
+
+    def _crawl_source_locked(
+        self,
+        source_key: str,
+        source: dict[str, Any],
+        *,
+        engine_override: str | None = None,
+        request_budget_override: int | None = None,
+    ) -> dict[str, Any]:
 
         crawl_cfg = dict(source)
         if request_budget_override is not None:
@@ -295,27 +433,15 @@ class WebIntelService:
         requested_engine = engine_override or str(crawl_cfg["render_mode"])
         started_at = datetime.now(UTC)
 
-        with self._engine.begin() as conn:
-            run_id = int(
-                conn.execute(
-                    insert(schema.web_intel_crawl_runs)
-                    .values(
-                        source_id=int(source["id"]),
-                        engine=requested_engine,
-                        status="running",
-                        pages_fetched=0,
-                        pages_unchanged=0,
-                        pages_changed=0,
-                        pages_blocked=0,
-                        entities_extracted=0,
-                        error_summary=None,
-                        failure_logs_json="[]",
-                        started_at=started_at,
-                        finished_at=None,
-                    )
-                    .returning(schema.web_intel_crawl_runs.c.id)
-                ).scalar_one()
+        claimed_run_id, active_run_id = self._claim_run(source, requested_engine, started_at)
+        if claimed_run_id is None:
+            return self._skipped_result(
+                source_key,
+                source,
+                reason="active_running_run_in_db",
+                active_run_id=active_run_id,
             )
+        run_id = claimed_run_id
 
         pages_fetched = 0
         pages_unchanged = 0
@@ -357,9 +483,6 @@ class WebIntelService:
                     access_reason = chk.reason
 
                 now = datetime.now(UTC)
-                raw_excerpt = compact_evidence_excerpt(
-                    body, "", int(self._wi.max_evidence_excerpt_chars)
-                )
 
                 if access_status != "ok":
                     pages_blocked += 1
@@ -373,50 +496,8 @@ class WebIntelService:
                             "message": str(access_reason or item.get("error") or access_status),
                         }
                     )
-                    with self._engine.begin() as conn:
-                        existing = conn.execute(
-                            select(schema.web_intel_documents.c.id).where(
-                                schema.web_intel_documents.c.canonical_url == canon
-                            )
-                        ).first()
-                        doc_vals = {
-                            "source_id": int(source["id"]),
-                            "url": raw_url,
-                            "content_type": ctype,
-                            "http_status": http_status,
-                            "access_status": access_status,
-                            "title": f"[{access_status}] {raw_url}",
-                            "description": access_reason,
-                            "text_content": "",
-                            "metadata_json": json.dumps({"access_reason": access_reason}),
-                            "links_json": "[]",
-                            "tables_json": "[]",
-                            "raw_evidence_excerpt": raw_excerpt,
-                            "content_hash": _sha256_text(
-                                f"{access_status}:{http_status}:{raw_url}"
-                            ),
-                            "last_fetched_at": now,
-                        }
-                        if existing is None:
-                            conn.execute(
-                                insert(schema.web_intel_documents).values(
-                                    canonical_url=canon,
-                                    author=None,
-                                    published_at=None,
-                                    version_count=1,
-                                    ai_summary=None,
-                                    ai_provider=None,
-                                    first_seen_at=now,
-                                    last_changed_at=now,
-                                    **doc_vals,
-                                )
-                            )
-                        else:
-                            conn.execute(
-                                update(schema.web_intel_documents)
-                                .where(schema.web_intel_documents.c.id == existing.id)
-                                .values(**doc_vals)
-                            )
+                    # Blocked/failed fetches are recorded only in the crawl run (counts +
+                    # failure_logs_json); never persisted as empty placeholder documents.
                     continue
 
                 pages_fetched += 1

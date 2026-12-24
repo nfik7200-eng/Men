@@ -310,12 +310,19 @@ def test_scrapy_crawl_compliance_dedup_change_monitoring_and_correlation(tmp_pat
         # robots.txt must prevent fetching /private/secret.html
         assert site.private_hits == 0
 
-        # Verify gated page recorded as captcha_blocked without bypass
+        # Verify gated page recorded as captcha_blocked without bypass, and NOT stored
+        # as an empty placeholder document (failures live only in the run failure logs)
         blocked_docs = svc.search_documents(
             source_key="local_fixture_scrapy", access_status="captcha_blocked"
         )
-        assert len(blocked_docs) == 1
-        assert "/gated/login.html" in blocked_docs[0]["url"]
+        assert blocked_docs == []
+        run1_failures = svc.get_run_failures(run1["run_id"])
+        assert run1_failures is not None
+        gated_failures = [
+            f for f in run1_failures["failure_logs"] if "/gated/login.html" in f["url"]
+        ]
+        assert len(gated_failures) == 1
+        assert gated_failures[0]["error_type"] == "captcha_blocked"
 
         # Verify HTML table extraction on /docs/protocol.html
         docs = svc.search_documents(q="Uniswap", source_key="local_fixture_scrapy")
@@ -873,3 +880,272 @@ def test_storage_endpoints_via_api(tmp_path: Path) -> None:
         assert r.status_code == 200
         assert r.json()["dry_run"] is True
     engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Live-crawl bug fixes: feed item fragments, no placeholder docs, crawl locking, timeout
+# ---------------------------------------------------------------------------
+
+from datetime import timedelta  # noqa: E402
+
+from sqlalchemy import text as sql_text  # noqa: E402
+
+from bip.web_intel.compliance import canonicalize_url  # noqa: E402
+from bip.web_intel.crawler import scrapy_subprocess_timeout_s  # noqa: E402
+from bip.web_intel.extractors import feed_entry_synthetic_url, parse_feed  # noqa: E402
+
+_LINKLESS_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Incident Feed</title>
+<item><title>Bridge Exploit Drains Ethereum Vault</title>
+<description>Attacker exploited the bridge smart contract and moved funds.</description>
+<guid>incident-bridge-1</guid><pubDate>Mon, 21 Dec 2026 00:00:00 GMT</pubDate></item>
+<item><title>Validator Key Compromise Incident</title>
+<description>A validator signing key leak led to slashing and stolen rewards.</description>
+<guid>incident-validator-2</guid><pubDate>Tue, 22 Dec 2026 00:00:00 GMT</pubDate></item>
+<item><title>DeFi Protocol Hack Post-Mortem</title>
+<description>Post-mortem of the exploit: attacker wallet drained liquidity pool.</description>
+<guid>incident-defi-3</guid><pubDate>Wed, 23 Dec 2026 00:00:00 GMT</pubDate></item>
+</channel></rss>"""
+
+
+def _install_bugfix_routes(site: _FixtureSite) -> None:
+    original = site.server.RequestHandlerClass
+
+    class BugfixHandler(original):  # type: ignore[misc, valid-type]
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path == "/linkless-feed.xml":
+                self._send(200, "application/rss+xml", _LINKLESS_FEED)
+                return
+            if path == "/limited/page.html":
+                self._send(429, "text/plain", "too many requests")
+                return
+            super().do_GET()
+
+    site.server.RequestHandlerClass = BugfixHandler
+
+
+def _doc_rows(engine: Any) -> list[Any]:
+    with engine.connect() as conn:
+        return list(
+            conn.execute(
+                select(
+                    schema.web_intel_documents.c.id,
+                    schema.web_intel_documents.c.canonical_url,
+                    schema.web_intel_documents.c.access_status,
+                    schema.web_intel_documents.c.title,
+                )
+            ).all()
+        )
+
+
+def test_feed_item_fragments_preserved_and_stored_as_distinct_documents(tmp_path: Path) -> None:
+    feed = "https://rekt.news/rss/feed.xml"
+    a = canonicalize_url(f"{feed}#item-1863358881697934970")
+    b = canonicalize_url(f"{feed}#item-204059844868470485")
+    assert a != b
+    assert a.endswith("#item-1863358881697934970")
+    assert b.endswith("#item-204059844868470485")
+    # Ordinary page anchors are still stripped
+    assert canonicalize_url("https://ethereum.org/developers/docs/#section") == (
+        "https://ethereum.org/developers/docs"
+    )
+    assert canonicalize_url("https://example.org/page#item-") == "https://example.org/page"
+
+    items = parse_feed(_LINKLESS_FEED)
+    assert len(items) == 3
+    assert all(not i["url"] for i in items)
+    synth = [feed_entry_synthetic_url(feed, i) for i in items]
+    assert len({canonicalize_url(u) for u in synth}) == 3
+    assert synth == [feed_entry_synthetic_url(feed, i) for i in parse_feed(_LINKLESS_FEED)]
+
+    for engine_name in ("scrapy", "http"):
+        settings = load_settings(data_root=tmp_path / f"data_{engine_name}", env="test")
+        engine = create_db_engine(settings)
+        repo = Repository(engine)
+        svc = WebIntelService(
+            repo, settings, llm_provider=_FakeLLM(available=False), allow_private_hosts=True
+        )
+        with _FixtureSite() as site:
+            _install_bugfix_routes(site)
+            payload = _source_payload(f"linkless_{engine_name}", site.base_url, [])
+            payload["feed_urls"] = [f"{site.base_url}/linkless-feed.xml"]
+            payload["render_mode"] = engine_name
+            svc.upsert_source(payload)
+            run1 = svc.crawl_source(f"linkless_{engine_name}", engine_override=engine_name)
+            assert run1["status"] == "completed", run1
+            rows = _doc_rows(engine)
+            assert len(rows) == 3, rows
+            assert len({r.canonical_url for r in rows}) == 3
+            assert all("#item-" in r.canonical_url for r in rows)
+            titles = {r.title for r in rows}
+            assert titles == {
+                "Bridge Exploit Drains Ethereum Vault",
+                "Validator Key Compromise Incident",
+                "DeFi Protocol Hack Post-Mortem",
+            }
+            # Re-crawl: same stable synthetic ids -> no duplicates, nothing changed
+            run2 = svc.crawl_source(f"linkless_{engine_name}", engine_override=engine_name)
+            assert run2["pages_unchanged"] == 3, run2
+            assert len(_doc_rows(engine)) == 3
+        engine.dispose()
+
+
+def test_blocked_and_failed_fetches_do_not_create_documents(tmp_path: Path) -> None:
+    for engine_name in ("scrapy", "http"):
+        settings = load_settings(data_root=tmp_path / f"data_{engine_name}", env="test")
+        engine = create_db_engine(settings)
+        repo = Repository(engine)
+        svc = WebIntelService(
+            repo, settings, llm_provider=_FakeLLM(available=False), allow_private_hosts=True
+        )
+        with _FixtureSite() as site:
+            _install_bugfix_routes(site)
+            key = f"blocked_{engine_name}"
+            svc.upsert_source(
+                _source_payload(
+                    key,
+                    site.base_url,
+                    ["/gated/login.html", "/limited/page.html", "/broken/always-500.html"],
+                )
+            )
+            run = svc.crawl_source(key, engine_override=engine_name)
+            assert run["pages_blocked"] == 3, run
+            assert run["status"] == "blocked"
+            assert run["failure_count"] == 3
+            statuses = {f["http_status"] for f in run["failure_logs"]}
+            assert {403, 429, 500} <= statuses
+            assert _doc_rows(engine) == []
+            with engine.connect() as conn:
+                assert (
+                    conn.execute(
+                        sql_text("SELECT count(*) FROM web_intel_document_versions")
+                    ).scalar_one()
+                    == 0
+                )
+                fts = conn.execute(
+                    sql_text("SELECT count(*) FROM web_intel_documents_fts")
+                ).scalar_one()
+                assert fts == 0
+
+            # Legacy placeholder rows (from before the fix) are removed by prune_storage
+            src = svc.get_source(key)
+            assert src is not None
+            now = datetime.now(UTC)
+            with engine.begin() as conn:
+                conn.execute(
+                    insert(schema.web_intel_documents).values(
+                        source_id=int(src["id"]),
+                        url=f"{site.base_url}/limited/page.html",
+                        canonical_url=f"{site.base_url}/limited/page.html",
+                        content_type=None,
+                        http_status=429,
+                        access_status="access_restricted",
+                        title="[access_restricted] limited",
+                        description="http_429_rate_limited",
+                        author=None,
+                        published_at=None,
+                        text_content="",
+                        metadata_json="{}",
+                        links_json="[]",
+                        tables_json="[]",
+                        raw_evidence_excerpt="",
+                        content_hash="0" * 64,
+                        version_count=1,
+                        ai_summary=None,
+                        ai_provider=None,
+                        first_seen_at=now,
+                        last_fetched_at=now,
+                        last_changed_at=now,
+                    )
+                )
+            dry = prune_storage(engine, settings, dry_run=True)
+            assert dry["actions"]["placeholder_documents_removed"]["rows"] == 1
+            assert len(_doc_rows(engine)) == 1
+            applied = prune_storage(engine, settings, dry_run=False)
+            assert applied["actions"]["placeholder_documents_removed"]["rows"] == 1
+            assert applied["protected_core_unchanged"] is True
+            assert _doc_rows(engine) == []
+        engine.dispose()
+
+
+def test_concurrent_crawl_guard_skips_when_source_already_running(tmp_path: Path) -> None:
+    settings = load_settings(data_root=tmp_path / "data", env="test")
+    engine = create_db_engine(settings)
+    repo = Repository(engine)
+    svc = WebIntelService(
+        repo, settings, llm_provider=_FakeLLM(available=False), allow_private_hosts=True
+    )
+    with _FixtureSite() as site:
+        svc.upsert_source(_source_payload("lock_fixture", site.base_url, ["/docs/protocol.html"]))
+        src = svc.get_source("lock_fixture")
+        assert src is not None
+
+        # 1. Another process/worker has an active running run recorded in the DB
+        with engine.begin() as conn:
+            active_id = int(
+                conn.execute(
+                    insert(schema.web_intel_crawl_runs)
+                    .values(
+                        source_id=int(src["id"]),
+                        engine="http",
+                        status="running",
+                        pages_fetched=0,
+                        pages_unchanged=0,
+                        pages_changed=0,
+                        pages_blocked=0,
+                        entities_extracted=0,
+                        error_summary=None,
+                        started_at=datetime.now(UTC),
+                        finished_at=None,
+                    )
+                    .returning(schema.web_intel_crawl_runs.c.id)
+                ).scalar_one()
+            )
+        skipped = svc.crawl_source("lock_fixture", engine_override="http")
+        assert skipped["status"] == "skipped_already_running"
+        assert skipped["active_run_id"] == active_id
+        assert skipped["run_id"] is None
+        assert _doc_rows(engine) == []
+
+        # 2. A stale 'running' run (crashed > 10 min ago) never deadlocks the source
+        with engine.begin() as conn:
+            conn.execute(
+                schema.web_intel_crawl_runs.update()
+                .where(schema.web_intel_crawl_runs.c.id == active_id)
+                .values(started_at=datetime.now(UTC) - timedelta(minutes=30))
+            )
+        ok = svc.crawl_source("lock_fixture", engine_override="http")
+        assert ok["status"] == "completed", ok
+        with engine.connect() as conn:
+            st = conn.execute(
+                select(schema.web_intel_crawl_runs.c.status).where(
+                    schema.web_intel_crawl_runs.c.id == active_id
+                )
+            ).scalar_one()
+        assert st == "failed"
+
+        # 3. In-process lock: concurrent thread holding the source lock -> clean skip
+        from bip.web_intel.service import _source_crawl_lock
+
+        lock = _source_crawl_lock("lock_fixture")
+        assert lock.acquire(blocking=False)
+        try:
+            skipped2 = svc.crawl_source("lock_fixture", engine_override="http")
+        finally:
+            lock.release()
+        assert skipped2["status"] == "skipped_already_running"
+        assert skipped2["skip_reason"] == "in_process_lock_held"
+
+        # Lock released afterwards
+        again = svc.crawl_source("lock_fixture", engine_override="http")
+        assert again["status"] == "completed"
+    engine.dispose()
+
+
+def test_scrapy_subprocess_timeout_formula() -> None:
+    assert scrapy_subprocess_timeout_s(15) >= 105
+    assert scrapy_subprocess_timeout_s(15) >= 120
+    assert scrapy_subprocess_timeout_s(1) == 120
+    assert scrapy_subprocess_timeout_s(30) == 180
+    assert scrapy_subprocess_timeout_s(200) == 300

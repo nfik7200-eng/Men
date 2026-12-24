@@ -56,8 +56,15 @@ _AUTH_WALL_MARKERS = (
 )
 
 
+_FEED_ITEM_FRAGMENT_RE = re.compile(r"item-[A-Za-z0-9._~%-]+\Z")
+
+
 def canonicalize_url(raw_url: str) -> str:
-    """Normalize URL for deduplication: lowercase scheme/host, strip fragments & tracking params."""
+    """Normalize URL for deduplication: lowercase scheme/host, strip fragments & tracking params.
+
+    Exception: synthetic feed-entry fragments of the form ``#item-<id>`` are preserved so
+    RSS/Atom entries that have no individual link keep distinct canonical URLs.
+    """
     parts = urlsplit(raw_url.strip())
     scheme = parts.scheme.lower()
     host = (parts.hostname or "").lower()
@@ -74,7 +81,10 @@ def canonicalize_url(raw_url: str) -> str:
     ]
     query_pairs.sort()
     query = urlencode(query_pairs)
-    return urlunsplit((scheme, netloc, path, query, ""))
+    # Synthetic RSS/Atom entry identifiers (feed items without their own <link>) are the
+    # only thing distinguishing those entries, so keep them; ordinary page anchors are dropped.
+    fragment = parts.fragment if _FEED_ITEM_FRAGMENT_RE.match(parts.fragment or "") else ""
+    return urlunsplit((scheme, netloc, path, query, fragment))
 
 
 def validate_scrape_url(url: str, *, allow_private_hosts: bool = False) -> str:

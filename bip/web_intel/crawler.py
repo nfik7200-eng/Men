@@ -24,7 +24,12 @@ from bip.web_intel.compliance import (
     url_matches_rules,
     validate_scrape_url,
 )
-from bip.web_intel.extractors import extract_html, parse_feed, parse_sitemap
+from bip.web_intel.extractors import (
+    extract_html,
+    feed_entry_synthetic_url,
+    parse_feed,
+    parse_sitemap,
+)
 from bip.web_intel.renderer import render_with_playwright
 
 
@@ -191,6 +196,30 @@ def run_http_crawl(
             for fitem in parse_feed(body):
                 if fitem.get("url"):
                     _enqueue(str(fitem["url"]), 0, "feed_item", fitem)
+                elif fitem.get("title"):
+                    # Feed entry without its own link: keep it as a distinct synthetic entry
+                    synth_url = feed_entry_synthetic_url(clean_feed, fitem)
+                    canon = canonicalize_url(synth_url)
+                    if canon in seen:
+                        continue
+                    seen.add(canon)
+                    items.append(
+                        {
+                            "url": synth_url,
+                            "canonical_url": canon,
+                            "http_status": status,
+                            "content_type": "application/xml+feed",
+                            "headers": {},
+                            "body": (
+                                f"<html><head><title>{fitem['title']}</title></head>"
+                                f"<body><p>{fitem.get('summary') or ''}</p></body></html>"
+                            ),
+                            "fetched_at": datetime.now(UTC).isoformat(),
+                            "depth": 0,
+                            "source_kind": "feed_entry",
+                            "feed_meta": fitem,
+                        }
+                    )
 
     # 3. Seed URLs
     for seed in source.get("seed_urls") or []:
@@ -287,6 +316,23 @@ def run_http_crawl(
     return CrawlExecutionResult(engine_used=engine_name, items=items, notes=notes)
 
 
+SCRAPY_SUBPROCESS_TIMEOUT_MIN_S = 120.0
+SCRAPY_SUBPROCESS_TIMEOUT_MAX_S = 300.0
+
+
+def scrapy_subprocess_timeout_s(request_budget: int | float) -> float:
+    """Wall-clock cap for the isolated Scrapy subprocess.
+
+    ``max(120, budget * 5 + 30)`` seconds, capped at 300s, leaves room for polite
+    per-domain rate limits (e.g. 0.25 rps) plus Scrapy startup overhead.
+    """
+    budget = max(0.0, float(request_budget))
+    return min(
+        SCRAPY_SUBPROCESS_TIMEOUT_MAX_S,
+        max(SCRAPY_SUBPROCESS_TIMEOUT_MIN_S, budget * 5.0 + 30.0),
+    )
+
+
 def run_scrapy_crawl(
     source: dict[str, Any],
     settings: WebIntelSettings,
@@ -321,7 +367,7 @@ def run_scrapy_crawl(
         out_path = Path(tmpdir) / "out.jsonl"
         cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
 
-        timeout_s = max(45.0, float(cfg["request_budget"]) * 4.0)
+        timeout_s = scrapy_subprocess_timeout_s(cfg["request_budget"])
         proc = subprocess.run(  # noqa: S603
             [sys.executable, "-m", "bip.web_intel.scrapy_runner", str(cfg_path), str(out_path)],
             capture_output=True,

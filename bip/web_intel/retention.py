@@ -359,6 +359,23 @@ def prune_storage(
                     oversized_docs.append((int(did), new_body, new_ev))
                     doc_bytes += (len(body) - len(new_body)) + (len(ev) - len(new_ev))
 
+        placeholder_ids: list[int] = []
+        placeholder_bytes = 0
+        if has_docs:
+            # Empty placeholder documents written by older crawls for blocked/failed fetches
+            # (non-ok access status and no stored text). Never matches real documents.
+            for did, sz in conn.execute(
+                text(
+                    "SELECT id, length(coalesce(title,'')) + length(coalesce(description,''))"
+                    " + length(coalesce(raw_evidence_excerpt,''))"
+                    " + length(coalesce(metadata_json,''))"
+                    " FROM web_intel_documents"
+                    " WHERE access_status != 'ok' AND length(trim(coalesce(text_content,''))) = 0"
+                )
+            ).all():
+                placeholder_ids.append(int(did))
+                placeholder_bytes += int(sz or 0)
+
         oversized_versions: list[tuple[int, str]] = []
         ver_trim_bytes = 0
         if has_versions:
@@ -408,6 +425,10 @@ def prune_storage(
         "rows": len(oversized_versions),
         "bytes": max(0, ver_trim_bytes),
     }
+    actions["placeholder_documents_removed"] = {
+        "rows": len(placeholder_ids),
+        "bytes": placeholder_bytes,
+    }
     actions["temp_files_expired"] = {
         "rows": len(temp_files),
         "bytes": sum(sz for _p, sz in temp_files),
@@ -452,6 +473,37 @@ def prune_storage(
                     )
                 except Exception:
                     pass
+            if placeholder_ids:
+                ph = {"ids": placeholder_ids}
+                if has_versions:
+                    conn.execute(
+                        text(
+                            "DELETE FROM web_intel_document_versions WHERE document_id IN :ids"
+                        ).bindparams(bindparam("ids", expanding=True)),
+                        ph,
+                    )
+                if _table_exists(conn, "web_intel_entities"):
+                    conn.execute(
+                        text("DELETE FROM web_intel_entities WHERE document_id IN :ids").bindparams(
+                            bindparam("ids", expanding=True)
+                        ),
+                        ph,
+                    )
+                try:
+                    conn.execute(
+                        text(
+                            "DELETE FROM web_intel_documents_fts WHERE document_id IN :ids"
+                        ).bindparams(bindparam("ids", expanding=True)),
+                        ph,
+                    )
+                except Exception:
+                    pass
+                conn.execute(
+                    text("DELETE FROM web_intel_documents WHERE id IN :ids").bindparams(
+                        bindparam("ids", expanding=True)
+                    ),
+                    ph,
+                )
             for vid, ex in oversized_versions:
                 conn.execute(
                     text("UPDATE web_intel_document_versions SET text_excerpt=:e WHERE id=:id"),
