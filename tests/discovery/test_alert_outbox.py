@@ -99,4 +99,4 @@ def test_v22_database_upgrades_to_v23_with_alerts_intact(engine: Engine) -> None
         assert "alert_deliveries" in tables
         assert conn.execute(text("SELECT COUNT(*) FROM alerts")).scalar_one() == 1
         assert conn.exec_driver_sql("PRAGMA foreign_key_check").all() == []
-    assert migrate(engine) == 26  # idempotent
+    assert migrate(engine) == schema.SCHEMA_VERSION  # idempotent
