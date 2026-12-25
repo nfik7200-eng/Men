@@ -525,7 +525,9 @@ class ObservationStore:
             ).all()
         return [(str(r.tx_id), int(r.slot), r.block_time, r.status == "failed") for r in rows]
 
-    def ethereum_partials(self, address: str, limit: int, max_attempts: int) -> list[str]:
+    def ethereum_partials(
+        self, address: str, limit: int, max_attempts: int, chain: str = "ethereum"
+    ) -> list[str]:
         """Ethereum transactions of ``address`` stored without a receipt, least-retried first.
 
         Rows with ``max_attempts`` or more recorded ``eth_tx`` errors are skipped.
@@ -547,7 +549,7 @@ class ObservationStore:
                 .join(wa, (wa.c.chain == t.c.chain) & (wa.c.tx_id == t.c.tx_id))
                 .outerjoin(tries, tries.c.ref == t.c.tx_id)
                 .where(
-                    t.c.chain == "ethereum",
+                    t.c.chain == chain,
                     t.c.parse_status == "partial",
                     wa.c.address == address,
                     attempts < max_attempts,
@@ -557,7 +559,9 @@ class ObservationStore:
             ).all()
         return [str(r.tx_id) for r in rows]
 
-    def ethereum_blocks_not_final(self, up_to_block: int, limit: int) -> list[tuple[int, str]]:
+    def ethereum_blocks_not_final(
+        self, up_to_block: int, limit: int, chain: str = "ethereum"
+    ) -> list[tuple[int, str]]:
         """Distinct ``(block_number, block_hash)`` of stored Ethereum transactions that are not yet
         marked finalized, at or below ``up_to_block``. Newest first, at most ``limit`` entries."""
         t = schema.transactions
@@ -566,7 +570,7 @@ class ObservationStore:
                 select(t.c.block_number, t.c.block_hash)
                 .distinct()
                 .where(
-                    t.c.chain == "ethereum",
+                    t.c.chain == chain,
                     t.c.block_number.is_not(None),
                     t.c.block_number <= up_to_block,
                     t.c.block_hash.is_not(None),
@@ -580,7 +584,9 @@ class ObservationStore:
             ).all()
         return [(int(r.block_number), str(r.block_hash)) for r in rows]
 
-    def mark_ethereum_block_finalized(self, block_number: int, block_hash: str) -> int:
+    def mark_ethereum_block_finalized(
+        self, block_number: int, block_hash: str, chain: str = "ethereum"
+    ) -> int:
         """Upgrade the stored transactions of one block to ``finalized``.
 
         Only call this after the block hash has been checked against the canonical chain. Updates
@@ -592,7 +598,7 @@ class ObservationStore:
         with self.repo.transaction() as conn:
             rows = conn.execute(
                 select(t.c.id, t.c.provenance_json).where(
-                    t.c.chain == "ethereum",
+                    t.c.chain == chain,
                     t.c.block_number == block_number,
                     t.c.block_hash == block_hash,
                     or_(t.c.finality.is_(None), t.c.finality != Finality.FINALIZED.value),
@@ -613,13 +619,13 @@ class ObservationStore:
                 changed += 1
             conn.execute(
                 update(b)
-                .where(b.c.chain == "ethereum", b.c.block_hash == block_hash)
+                .where(b.c.chain == chain, b.c.block_hash == block_hash)
                 .values(finality=Finality.FINALIZED.value)
             )
         return changed
 
     def mark_ethereum_block_orphaned(
-        self, block_number: int, block_hash: str, reason: str
+        self, block_number: int, block_hash: str, reason: str, chain: str = "ethereum"
     ) -> OrphanEffects:
         """Mark the stored transactions of a block that is no longer canonical as orphaned.
 
@@ -633,7 +639,7 @@ class ObservationStore:
         with self.repo.transaction() as conn:
             rows = conn.execute(
                 select(t.c.id, t.c.tx_id, t.c.provenance_json).where(
-                    t.c.chain == "ethereum",
+                    t.c.chain == chain,
                     t.c.block_number == block_number,
                     t.c.block_hash == block_hash,
                     or_(t.c.finality.is_(None), t.c.finality != orphaned.value),
@@ -652,11 +658,11 @@ class ObservationStore:
                 tx_ids.append(str(r.tx_id))
             conn.execute(
                 update(b)
-                .where(b.c.chain == "ethereum", b.c.block_hash == block_hash)
+                .where(b.c.chain == chain, b.c.block_hash == block_hash)
                 .values(finality=orphaned.value)
             )
             stale, signals, relationships = self._invalidate_derived(
-                conn, "ethereum", tx_ids, reason
+                conn, chain, tx_ids, reason
             )
         return OrphanEffects(len(tx_ids), stale, signals, relationships)
 

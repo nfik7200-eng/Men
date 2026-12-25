@@ -113,7 +113,8 @@ describe("overview", () => {
   it("shows verification counts from the backend", async () => {
     installFakeBackend();
     renderAt("/");
-    expect(await screen.findByText("Corroborated transactions")).toBeInTheDocument();
-    expect(screen.getByText("of 2 stored")).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Verification" });
+    expect(within(table).getByRole("row", { name: "Corroborated 1 transactions" })).toBeInTheDocument();
+    expect(within(table).getByRole("row", { name: "Unverified 1 transactions" })).toBeInTheDocument();
   });
 });

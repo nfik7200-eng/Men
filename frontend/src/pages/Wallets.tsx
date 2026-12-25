@@ -9,6 +9,7 @@ import { EmptyState, ErrorState, FieldError, Loading, Mono, PageHeader, Panel, P
 import { CHAINS, chainLabel, validateAddress } from "../lib/address";
 import { fmtInt, fmtTime, humanize, shortId } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { StoredWalletsVisual, WorthyVisual } from "../viz/WalletsVisual";
 
 export function WalletSearch() {
   const navigate = useNavigate();
@@ -56,6 +57,128 @@ export function WalletSearch() {
   );
 }
 
+
+function tierTone(tier: string): "ok" | "warn" | "info" | "info" {
+  if (tier === "ELITE") return "ok";
+  if (tier === "WORTHY") return "info";
+  if (tier === "WATCH") return "warn";
+  return "info";
+}
+
+function WorthyWalletsPanel() {
+  const [chain, setChain] = useState<string>("");
+  const [includeFreeFeeds, setIncludeFreeFeeds] = useState<boolean>(false);
+  const worthy = useApi(
+    () =>
+      api.worthyWallets({
+        ...(chain ? { chain } : {}),
+        min_score: 45,
+        limit: 20,
+        include_free_feeds: includeFreeFeeds,
+      }),
+    [chain, includeFreeFeeds],
+  );
+
+  return (
+    <Panel
+      title="Worthy Wallets (Smart-Money Qualifier)"
+      aside={
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+          <select
+            aria-label="Filter worthy wallets by chain"
+            value={chain}
+            onChange={(e) => setChain(e.target.value)}
+          >
+            <option value="">All chains</option>
+            {CHAINS.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.85rem" }}>
+            <input
+              type="checkbox"
+              checked={includeFreeFeeds}
+              onChange={(e) => setIncludeFreeFeeds(e.target.checked)}
+            />
+            Live free feeds
+          </label>
+          <button type="button" className="btn" onClick={worthy.reload}>
+            Refresh
+          </button>
+        </div>
+      }
+    >
+      {worthy.status === "loading" ? <Loading /> : null}
+      {worthy.status === "error" ? <ErrorState error={worthy.error} onRetry={worthy.reload} /> : null}
+      {worthy.status === "ready" ? (
+        <>
+          <WorthyVisual report={worthy.data} />
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+            <Pill tone="ok">ELITE: {fmtInt(worthy.data.tier_counts.ELITE ?? 0)}</Pill>
+            <Pill tone="info">WORTHY: {fmtInt(worthy.data.tier_counts.WORTHY ?? 0)}</Pill>
+            <Pill tone="warn">WATCH: {fmtInt(worthy.data.tier_counts.WATCH ?? 0)}</Pill>
+            <Pill tone="info">
+              Noise excluded: {fmtInt(worthy.data.stats.excluded_count)} / {fmtInt(worthy.data.stats.total_evaluated)}
+            </Pill>
+            {Object.entries(worthy.data.excluded_summary).map(([k, v]) => (
+              <Pill key={k} tone="info">
+                {humanize(k)}: {fmtInt(v)}
+              </Pill>
+            ))}
+          </div>
+          {worthy.data.wallets.length === 0 ? (
+            <EmptyState title="No qualified worthy wallets yet">
+              Enable Live free feeds or let collectors ingest more multi-token wallet activity.
+            </EmptyState>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Score</th>
+                    <th>Tier</th>
+                    <th>Chain</th>
+                    <th>Address</th>
+                    <th>Tokens</th>
+                    <th>Co-Occur</th>
+                    <th>Breakdown (Early / Perf / Hold / Co / Clean)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {worthy.data.wallets.map((w) => (
+                    <tr key={w.chain + ":" + w.address}>
+                      <td><strong>{w.score.toFixed(1)}</strong></td>
+                      <td><Pill tone={tierTone(w.tier)}>{w.tier}</Pill></td>
+                      <td>{chainLabel(w.chain)}</td>
+                      <td>
+                        <Link to={"/wallets/" + w.chain + "/" + encodeURIComponent(w.address)}>
+                          <Mono>{shortId(w.address, 6)}</Mono>
+                        </Link>
+                      </td>
+                      <td>{fmtInt(w.metrics.distinct_tokens)}</td>
+                      <td>{fmtInt(w.metrics.cooccurrence_peers ?? 0)}</td>
+                      <td>
+                        <Mono>
+                          {w.score_breakdown.early_entry_edge.toFixed(0)} /{" "}
+                          {w.score_breakdown.win_rate_profit_factor.toFixed(0)} /{" "}
+                          {w.score_breakdown.hold_discipline.toFixed(0)} /{" "}
+                          {w.score_breakdown.smart_money_cooccurrence.toFixed(0)} /{" "}
+                          {w.score_breakdown.clean_forensics_diversity.toFixed(0)}
+                        </Mono>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      ) : null}
+    </Panel>
+  );
+}
 export default function Wallets() {
   const wallets = useApi(() => api.wallets(50, 0));
   return (
@@ -67,7 +190,9 @@ export default function Wallets() {
       <Panel>
         <WalletSearch />
       </Panel>
+      <WorthyWalletsPanel />
       <Panel title="Wallets with stored data">
+        <StoredWalletsVisual />
         {wallets.status === "loading" ? <Loading /> : null}
         {wallets.status === "error" ? <ErrorState error={wallets.error} onRetry={wallets.reload} /> : null}
         {wallets.status === "ready" && wallets.data.total === 0 ? (
@@ -164,7 +289,7 @@ export function IngestPanel({ chain, address, onDone }: { chain: string; address
             <Pill tone={latest.status === "succeeded" ? "ok" : latest.status === "partial" ? "warn" : "bad"}>
               Run {latest.id}: {latest.status}
             </Pill>
-            <span className="muted">
+            <span className="info">
               {fmtTime(latest.finished_at ?? latest.started_at)} · via {latest.providers.join(", ") || "no provider"} ·{" "}
               {latest.rpc_calls} RPC calls
             </span>
@@ -188,7 +313,7 @@ export function IngestPanel({ chain, address, onDone }: { chain: string; address
           ) : null}
         </div>
       ) : history.status === "ready" ? (
-        <p className="muted">No retrieval has been run for this address yet.</p>
+        <p className="info">No retrieval has been run for this address yet.</p>
       ) : null}
     </Panel>
   );
@@ -207,7 +332,7 @@ function TxLink({ chain, id }: { chain: string; id: string }) {
 
 function Provenance({ row }: { row: ObservationRow }) {
   return (
-    <span className="muted">
+    <span className="info">
       {str(row["source_provider"])} · {humanize(str(row["verification_status"]))} · {str(row["finality"])}
     </span>
   );
@@ -304,7 +429,7 @@ export function WalletActivity({ chain, address, onIngested }: { chain: string; 
                         {str(t["parse_status"])}
                       </Pill>
                       {typeof t["unknown_instruction_count"] === "number" && t["unknown_instruction_count"] > 0 ? (
-                        <div className="muted">{str(t["unknown_instruction_count"])} unknown instr.</div>
+                        <div className="info">{str(t["unknown_instruction_count"])} unknown instr.</div>
                       ) : null}
                     </td>
                     <td><Provenance row={t} /></td>

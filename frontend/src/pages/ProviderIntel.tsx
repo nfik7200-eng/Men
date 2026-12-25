@@ -16,6 +16,7 @@ import { EmptyState, ErrorState, Loading, Mono, Panel, Pill, type Tone } from ".
 import { chainLabel } from "../lib/address";
 import { fmtTime, humanize } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { ProfilesVisual } from "../viz/ProfilesVisual";
 
 // Every status is shown as text; colour only reinforces it.
 export const CONNECTIVITY: Record<Connectivity, { label: string; tone: Tone }> = {
@@ -344,6 +345,7 @@ export function ProviderIntelligence() {
           {fmtTime(data.last_environment_block.observed_at)}). That is a local network restriction: provider availability remains unknown.
         </p>
       ) : null}
+      <ProfilesVisual profiles={rpc} />
       <Panel title="Capability profiles">
         <div className="table-wrap">
           <table aria-label="Provider capability profiles">

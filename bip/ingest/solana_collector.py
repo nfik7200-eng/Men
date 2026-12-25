@@ -54,6 +54,7 @@ from bip.router.router import (
 from bip.rpc.jsonrpc import RpcError
 from bip.rpc.transport import TransportError
 from bip.security.secrets import redact_text
+from bip.storage.historical_store import RelevanceIndex
 
 log = get_logger("bip.solana_collector")
 
@@ -92,6 +93,27 @@ def _deterministic(exc: BaseException) -> bool:
         return "too_large" in text and "timeout" not in text and "connection" not in text
     return False
 
+
+
+def _entry_accounts(entry: dict[str, Any]) -> list[str | None]:
+    tx_obj = as_dict(entry.get("transaction"))
+    msg = as_dict(tx_obj.get("message")) if tx_obj else None
+    keys: list[str | None] = []
+    if msg:
+        for k in as_list(msg.get("accountKeys")):
+            if isinstance(k, str):
+                keys.append(k)
+            elif isinstance(k, dict) and isinstance(k.get("pubkey"), str):
+                keys.append(k["pubkey"])
+    meta = as_dict(entry.get("meta"))
+    if meta:
+        loaded = as_dict(meta.get("loadedAddresses"))
+        if loaded:
+            for side in ("writable", "readonly"):
+                for k in as_list(loaded.get(side)):
+                    if isinstance(k, str):
+                        keys.append(k)
+    return keys
 
 def _token_mints(meta: dict[str, Any]) -> set[str]:
     """Mints that appear in a transaction's token balances (a cheap pre-filter: a transfer of a
@@ -406,6 +428,7 @@ class SolanaCollector:
         block_time = block.get("blockTime")
         blockhash = str(block["blockhash"])
         min_lamports = cfg.min_sol_transfer * LAMPORTS_PER_SOL
+        relevance_idx = RelevanceIndex.load(self._repo, "solana")
         stored = 0
         dropped = 0
         spl_dropped = 0
@@ -425,8 +448,13 @@ class SolanaCollector:
             found = decode_discoveries(entry)
             big = [t for t in system_transfers(entry) if t[2] >= min_lamports]
             spl = bool(self._mints) and bool(self._mints & _token_mints(meta))
-            if not found and not big and not spl:
+            accts = _entry_accounts(entry)
+            rel_reason = relevance_idx.match_reason(accts)
+            is_watched = relevance_idx.is_watched(accts)
+            if not found and not big and not spl and rel_reason is None:
                 continue
+            if rel_reason is not None and not found and not big and not spl:
+                m["relevant_entity_stored"] = int(m.get("relevant_entity_stored", 0)) + 1
             for d in found:
                 m[
                     {"mint": "mints_found", "program": "programs_found", "pool": "pools_found"}[
@@ -448,7 +476,7 @@ class SolanaCollector:
             except ParseError:
                 m["rejected"] += 1
                 continue
-            if stored_so_far + stored >= cfg.max_stored_transactions_per_run:
+            if not is_watched and stored_so_far + stored >= cfg.max_stored_transactions_per_run:
                 m["stored_transactions_over_cap"] += 1
                 if big:
                     dropped += 1

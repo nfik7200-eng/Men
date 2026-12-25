@@ -11,6 +11,8 @@ import Coverage from "./pages/Coverage";
 import Models from "./pages/Models";
 import GraphPage from "./pages/Graph";
 import GraphExplorerPage from "./pages/GraphExplorer";
+import ConnectionsGraphPage from "./pages/ConnectionsGraph";
+import ClustersPage from "./pages/Clusters";
 import Investigations, { CaseDetailPage, CaseWorkbench, InvestigationDetail } from "./pages/Investigations";
 import Opportunities from "./pages/Opportunities";
 import Overview from "./pages/Overview";
@@ -19,6 +21,9 @@ import ProviderDetail from "./pages/ProviderDetail";
 import Research from "./pages/Research";
 import RunPage from "./pages/research/RunPage";
 import Settings from "./pages/Settings";
+import Setup from "./pages/Setup";
+import WebFeeds from "./pages/WebFeeds";
+import Sources from "./pages/Sources";
 import Curation from "./pages/Curation";
 import SignalDetailPage from "./pages/signals/SignalDetail";
 import Signals from "./pages/Signals";
@@ -27,6 +32,12 @@ import System from "./pages/System";
 import Wallets from "./pages/Wallets";
 import WalletWorkspacePage from "./pages/wallet/Workspace";
 import Watchlists from "./pages/Watchlists";
+import {
+  ClassificationOverview,
+  EntityClassificationPreview,
+  LabelSearchPreview,
+  UnknownDiscoveryPreview,
+} from "./pages/ClassificationPreview";
 
 export { NAV, NAV_GROUPS } from "./components/shell";
 
@@ -82,12 +93,18 @@ function Shell() {
           <Route path="/wallets/:chain/:address/:tab?" element={<WalletWorkspacePage />} />
           <Route path="/flows" element={<CapitalFlows />} />
           <Route path="/graph" element={<GraphPage />} />
+          <Route path="/connections" element={<ConnectionsGraphPage />} />
           <Route path="/explorer" element={<GraphExplorerPage />} />
+          <Route path="/clusters" element={<ClustersPage />} />
           <Route path="/opportunities" element={<Opportunities />} />
           <Route path="/strategies" element={<Strategies />} />
           <Route path="/curation" element={<Curation />} />
           <Route path="/research" element={<Research />} />
           <Route path="/research/runs/:runId" element={<RunPage />} />
+          <Route path="/classification" element={<ClassificationOverview />} />
+          <Route path="/classification/labels" element={<LabelSearchPreview />} />
+          <Route path="/classification/entity" element={<EntityClassificationPreview />} />
+          <Route path="/classification/unknown" element={<UnknownDiscoveryPreview />} />
           <Route path="/cases" element={<CaseWorkbench />} />
           <Route path="/cases/:id" element={<CaseDetailPage />} />
           <Route path="/investigations" element={<Investigations />} />
@@ -103,6 +120,9 @@ function Shell() {
           <Route path="/attribution" element={<Attribution />} />
           <Route path="/system" element={<System />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/setup" element={<Setup />} />
+          <Route path="/web" element={<WebFeeds />} />
+          <Route path="/sources" element={<Sources />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </main>

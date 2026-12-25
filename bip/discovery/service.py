@@ -24,6 +24,7 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 
 from bip.config.settings import Settings
+from bip.contracts.blockchain import is_evm_chain
 from bip.contracts.findings import (
     Claim,
     ClaimType,
@@ -107,11 +108,15 @@ class DiscoveryService:
         *,
         clock: Callable[[], datetime] = utcnow,
         channels: Sequence[NotificationChannel] | None = None,
+        external_channels: Sequence[str] = (),
     ) -> None:
         self._repo = repo
         self._cfg = settings.discovery
         self._clock = clock
         self._channels: tuple[NotificationChannel, ...] = tuple(channels or (InAppChannel(),))
+        # external channels get an outbox row per alert; the alert dispatcher sends it later,
+        # so a slow or unreachable channel can never stall or roll back a discovery pass
+        self._external: tuple[str, ...] = tuple(dict.fromkeys(external_channels))
 
     def now(self) -> datetime:
         """The service's clock, so scheduled work and tests agree on the time."""
@@ -140,8 +145,8 @@ class DiscoveryService:
 
     def channels(self) -> dict[str, Any]:
         return {
-            "available": [c.name for c in self._channels],
-            "unavailable": unavailable_channels(),
+            "available": [c.name for c in self._channels] + list(self._external),
+            "unavailable": unavailable_channels(telegram_configured="telegram" in self._external),
         }
 
     # ------------------------------------------------------------------ running
@@ -585,7 +590,7 @@ class DiscoveryService:
                         signal_id=int(sig["id"]),
                     )
                     delivery = self._channels[0].deliver(message)
-                    conn.execute(
+                    result = conn.execute(
                         insert(a).values(
                             rule_id=rule["id"],
                             signal_id=sig["id"],
@@ -596,6 +601,20 @@ class DiscoveryService:
                             delivery=delivery,
                         )
                     )
+                    pk = result.inserted_primary_key
+                    assert pk is not None  # noqa: S101
+                    for channel in self._external:
+                        conn.execute(
+                            insert(schema.alert_deliveries).values(
+                                alert_id=int(pk[0]),
+                                channel=channel,
+                                status="pending",
+                                attempts=0,
+                                next_attempt_at=now,
+                                last_error=None,
+                                delivered_at=None,
+                            )
+                        )
                     created += 1
         return created
 
@@ -1093,18 +1112,60 @@ class DiscoveryService:
     # ------------------------------------------------------------------ retention
 
     def prune(self, *, older_than_days: int) -> dict[str, int]:
-        """Delete closed signals (and their alerts and evidence) older than the cutoff.
+        """Delete unprotected closed signals older than the cutoff.
 
-        Only ``dismissed``, ``expired`` and ``invalidated`` signals are removed; open and promoted
-        ones are never pruned.
+        Open and promoted signals are never pruned. Dismissed, expired, and invalidated signals
+        older than older_than_days are pruned ONLY when they are NOT linked to a watched
+        entity (watchlist_entries), a confirmed/case finding (cases), or a hard
+        storage_protection audit/hold marker.
         """
         s = schema.signals
+        we = schema.watchlist_entries
+        sp = schema.storage_protection
         cutoff = self._clock() - timedelta(days=older_than_days)
         with self._repo.transaction() as conn:
-            result = conn.execute(
-                s.delete().where(
+            candidates = conn.execute(
+                select(s.c.id, s.c.signal_key, s.c.chain, s.c.subject_ref).where(
                     s.c.status.in_(("dismissed", "expired", "invalidated")),
                     s.c.last_seen_at < cutoff,
                 )
-            )
-        return {"signals_deleted": int(result.rowcount or 0)}
+            ).fetchall()
+            if not candidates:
+                return {"signals_deleted": 0, "signals_protected": 0}
+
+            watched = {
+                (r[0], (r[1].lower() if is_evm_chain(r[0]) else r[1]))
+                for r in conn.execute(select(we.c.chain, we.c.address))
+                if r[1]
+            }
+            prot_rows = {
+                str(r[0])
+                for r in conn.execute(
+                    select(sp.c.row_key).where(sp.c.table_name == "signals")
+                )
+            }
+            case_refs = {
+                (r[0], (r[1].lower() if is_evm_chain(r[0]) else r[1]))
+                for r in conn.execute(select(schema.cases.c.chain, schema.cases.c.subject_ref))
+                if r[1]
+            }
+
+            deletable_ids: list[int] = []
+            protected_count = 0
+            for sid, skey, chain, ref in candidates:
+                norm_ref = ref.lower() if is_evm_chain(chain) and ref else (ref or "")
+                if (
+                    (chain, norm_ref) in watched
+                    or (chain, norm_ref) in case_refs
+                    or str(sid) in prot_rows
+                    or str(skey) in prot_rows
+                ):
+                    protected_count += 1
+                    continue
+                deletable_ids.append(int(sid))
+
+            deleted = 0
+            if deletable_ids:
+                result = conn.execute(s.delete().where(s.c.id.in_(deletable_ids)))
+                deleted = int(result.rowcount or 0)
+        return {"signals_deleted": deleted, "signals_protected": protected_count}

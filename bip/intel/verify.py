@@ -32,6 +32,7 @@ from bip.chains.ethereum import parse as eth
 from bip.chains.ethereum.adapter import EthereumAdapter
 from bip.chains.solana import parse as sol
 from bip.chains.solana.adapter import SolanaAdapter
+from bip.contracts.blockchain import is_evm_chain
 from bip.contracts.provenance import Finality, Provenance
 from bip.db import schema
 from bip.db.errors import RecordNotFoundError
@@ -86,7 +87,7 @@ def stored_observation(repo: Repository, chain: str, tx_id: str) -> tuple[J, Map
         "block_hash": row["block_hash"],
         "status": row["status"],
         "from": row["from_address"],
-        "to": row["to_address"] if chain == "ethereum" else None,
+        "to": row["to_address"] if is_evm_chain(chain) else None,
         "value_raw": row["value_raw"],
         "fee_raw": row["fee_raw"] if chain == "solana" else None,
         "block_time": iso(row["block_time"]),
@@ -190,7 +191,7 @@ class Corroborator:
         self._store = ObservationStore(repo)
 
     def _others(self, chain: str, source_id: str) -> tuple[list[str], J]:
-        method = "eth_getTransactionByHash" if chain == "ethereum" else "getTransaction"
+        method = "eth_getTransactionByHash" if is_evm_chain(chain) else "getTransaction"
         views, reasons = self._router.eligible(chain, method)
         try:
             source = self._registry.get(source_id)
@@ -201,7 +202,7 @@ class Corroborator:
         skipped: J = dict(reasons)
         for v in views:
             spec = v.spec
-            if chain == "ethereum" and "eth_getTransactionReceipt" not in spec.methods:
+            if is_evm_chain(chain) and "eth_getTransactionReceipt" not in spec.methods:
                 skipped[spec.id] = "eth_getTransactionReceipt not supported"
                 continue
             if spec.infrastructure is None or spec.infrastructure in groups:
@@ -253,9 +254,10 @@ class Corroborator:
                 "raw_ref": None,
             }
             try:
-                if chain == "ethereum":
+                if is_evm_chain(chain):
                     a = EthereumAdapter(
-                        self._router, raw_sink=self._store, budget=budget, provider_id=pid
+                        self._router, raw_sink=self._store, budget=budget, provider_id=pid,
+                        chain=chain,
                     )
                     raw_tx, src = a.transaction(tx_id)
                     obs["raw_ref"] = src.raw_sha256

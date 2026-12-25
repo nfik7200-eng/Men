@@ -15,6 +15,7 @@ Conventions:
 from __future__ import annotations
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -32,7 +33,7 @@ from sqlalchemy import (
 
 from bip.db.types import UTCDateTime
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 32
 
 metadata = MetaData(
     naming_convention={
@@ -1805,3 +1806,513 @@ provenance. ``training_label_id`` links the ``wallet_labels`` row written for ac
 classification (human labels only; predictions are never written as labels)."""
 
 V21_TABLES = (curation_feedback,)
+
+# ------------------------------------------------- v23: alert delivery outbox
+
+ALERT_DELIVERY_STATUSES = ("pending", "delivered", "failed")
+
+alert_deliveries = Table(
+    "alert_deliveries",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("alert_id", Integer, ForeignKey("alerts.id", ondelete="CASCADE"), nullable=False),
+    Column("channel", String(24), nullable=False),
+    Column("status", String(12), nullable=False),
+    Column("attempts", Integer, nullable=False, default=0),
+    Column("next_attempt_at", UTCDateTime, nullable=False),
+    Column("last_error", String(200), nullable=True),
+    Column("delivered_at", UTCDateTime, nullable=True),
+    CheckConstraint(_in("status", ALERT_DELIVERY_STATUSES), name="delivery_status"),
+    UniqueConstraint("alert_id", "channel"),
+    Index(None, "status", "next_attempt_at"),
+)
+"""Outbox of alerts waiting for an external channel. Discovery writes ``pending`` rows in the
+same transaction as the alert, with no network I/O; the alert dispatcher sends them later.
+Delivery is at-least-once: a crash between a send and the status update can resend once.
+``last_error`` is redacted and never holds a secret."""
+
+V23_TABLES = (alert_deliveries,)
+
+
+# ------------------------------------------------- v24: web feeds (roadmap Stage 14, part)
+
+web_feed_state = Table(
+    "web_feed_state",
+    metadata,
+    Column("url", String(500), primary_key=True),
+    Column("etag", String(200), nullable=True),
+    Column("last_modified", String(100), nullable=True),
+    Column("last_fetch_at", UTCDateTime, nullable=True),
+    Column("last_outcome", String(24), nullable=True),
+    Column("last_error", String(200), nullable=True),
+    Column("last_request_id", String(40), nullable=True),
+    Column("items_stored", Integer, nullable=False, default=0),
+)
+"""Per-feed fetch state: conditional-GET validators and the last outcome. Small; kept."""
+
+web_feed_items = Table(
+    "web_feed_items",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("feed_url", String(500), nullable=False),
+    Column("item_key", String(64), nullable=False),
+    Column("guid", String(500), nullable=True),
+    Column("title", String(500), nullable=True),
+    Column("link", String(1000), nullable=True),
+    Column("published", String(64), nullable=True),
+    Column("author", String(200), nullable=True),
+    Column("request_id", String(40), nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    UniqueConstraint("feed_url", "item_key"),
+    Index(None, "fetched_at"),
+)
+"""Items as a feed published them. ``item_key`` is a hash of the guid (else link, else title) so
+an item is stored once. ``content_sha256`` and ``request_id`` identify the fetched document. An
+item is an observation of a publication, not a verified fact about its content."""
+
+V24_TABLES = (web_feed_state, web_feed_items)
+
+
+# ------------------------------------------------- v25: keyed REST integrations
+
+source_records = Table(
+    "source_records",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("provider_id", String(64), nullable=False),
+    Column("kind", String(40), nullable=False),
+    Column("subject", String(200), nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("request_id", String(40), nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    UniqueConstraint("provider_id", "kind", "subject"),
+)
+"""The latest answer of a keyed integration per subject (an Etherscan contract, a Dune query).
+An observed provider response, not independently verified; ``request_id`` and the response hash
+identify the fetch. Bounded by the integration's own row and size caps."""
+
+token_prices = Table(
+    "token_prices",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("asset", String(100), nullable=False),
+    Column("currency", String(8), nullable=False),
+    Column("provider_id", String(64), nullable=False),
+    Column("price", String(64), nullable=False),
+    Column("provider_updated_at", UTCDateTime, nullable=True),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    Column("request_id", String(40), nullable=False),
+    UniqueConstraint("chain", "asset", "currency", "provider_id"),
+)
+"""Latest provider-reported price per asset. ``price`` is a decimal string as the provider gave
+it; a missing price is no row, never zero. Market context, never evidence of on-chain facts."""
+
+V25_TABLES = (source_records, token_prices)
+
+
+bigquery_usage = Table(
+    "bigquery_usage",
+    metadata,
+    Column("month", String(7), primary_key=True),
+    Column("bytes_processed", BigInteger, nullable=False),
+    Column("queries", Integer, nullable=False),
+    Column("updated_at", UTCDateTime, nullable=False),
+)
+"""BigQuery bytes BIP scanned per UTC month (``YYYY-MM``), by its own count. Enforces the
+owner's monthly scan budget across restarts; Google's own bill is the authority."""
+
+V26_TABLES = (bigquery_usage,)
+
+
+# ----------------------------------------- v27: free non-RPC intel & unseen ML
+
+external_intel_snapshots = Table(
+    "external_intel_snapshots",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("provider", String(64), nullable=False),
+    Column("kind", String(64), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("subject", String(200), nullable=False),
+    Column("features_json", Text, nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("content_sha256", String(64), nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    UniqueConstraint("provider", "kind", "chain", "subject"),
+    Index("ix_ext_intel_chain_subject", "chain", "subject"),
+    Index("ix_ext_intel_fetched_at", "fetched_at"),
+)
+"""Deduplicated snapshots from free non-RPC blockchain data providers (Ethplorer, Sourcify,
+GoPlusLabs, Blockscout, DefiLlama, GeckoTerminal, DexScreener, RugCheck, CoinGecko, BigQuery)."""
+
+ml_training_samples = Table(
+    "ml_training_samples",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("entity_key", String(240), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("address", String(200), nullable=False),
+    Column("entity_kind", String(32), nullable=False),
+    Column("as_of", UTCDateTime, nullable=False),
+    Column("label_name", String(64), nullable=False),
+    Column("label_value", Integer, nullable=True),
+    Column("label_class", String(64), nullable=True),
+    Column("label_source", String(100), nullable=False),
+    Column("features_json", Text, nullable=False),
+    Column("data_sources_json", Text, nullable=False),
+    Column("created_at", UTCDateTime, nullable=False),
+    UniqueConstraint("entity_key", "label_name", "as_of"),
+    Index("ix_ml_samples_chain_kind_label", "chain", "entity_kind", "label_name"),
+    Index("ix_ml_samples_as_of", "as_of"),
+)
+"""Entity-scoped, timestamped feature+label training samples persisted for unseen-entity ML."""
+
+ml_model_evaluations = Table(
+    "ml_model_evaluations",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("model_name", String(100), nullable=False),
+    Column("model_version", String(40), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("eval_kind", String(64), nullable=False),
+    Column("train_entities", Integer, nullable=False),
+    Column("test_entities", Integer, nullable=False),
+    Column("metrics_json", Text, nullable=False),
+    Column("top_unseen_json", Text, nullable=False),
+    Column("notes", Text, nullable=True),
+    Column("evaluated_at", UTCDateTime, nullable=False),
+    Index("ix_ml_evals_model_chain", "model_name", "chain"),
+    Index("ix_ml_evals_evaluated_at", "evaluated_at"),
+)
+"""Strict unseen-entity & temporal holdout evaluation reports for BIP ML models."""
+
+V27_TABLES = (external_intel_snapshots, ml_training_samples, ml_model_evaluations)
+
+
+# ----------------------------------------- v28: Web Intelligence Scraper subsystem
+
+web_intel_sources = Table(
+    "web_intel_sources",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source_key", String(100), nullable=False, unique=True),
+    Column("name", String(200), nullable=False),
+    Column("category", String(40), nullable=False),
+    Column("base_url", String(1000), nullable=False),
+    Column("seed_urls_json", Text, nullable=False),
+    Column("feed_urls_json", Text, nullable=False),
+    Column("sitemap_urls_json", Text, nullable=False),
+    Column("allowed_domains_json", Text, nullable=False),
+    Column("allow_patterns_json", Text, nullable=False),
+    Column("deny_patterns_json", Text, nullable=False),
+    Column("selectors_json", Text, nullable=False),
+    Column("render_mode", String(24), nullable=False),
+    Column("respect_robots_txt", Boolean, nullable=False),
+    Column("rate_limit_rps", Float, nullable=False),
+    Column("max_depth", Integer, nullable=False),
+    Column("request_budget", Integer, nullable=False),
+    Column("schedule_minutes", Integer, nullable=False),
+    Column("enabled", Boolean, nullable=False),
+    Column("last_crawled_at", UTCDateTime, nullable=True),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("updated_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "category IN ('docs', 'security_advisory', 'incident_report', 'feed', 'general')",
+        name="web_intel_source_category",
+    ),
+    CheckConstraint(
+        "render_mode IN ('scrapy', 'http', 'playwright')",
+        name="web_intel_source_render_mode",
+    ),
+    Index("ix_web_intel_sources_enabled", "enabled"),
+    Index("ix_web_intel_sources_category", "category"),
+)
+"""Configurable source registry for BIP's Web Intelligence Scraper subsystem."""
+
+web_intel_crawl_runs = Table(
+    "web_intel_crawl_runs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source_id", Integer, ForeignKey("web_intel_sources.id", ondelete="CASCADE"), nullable=False),
+    Column("engine", String(24), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("pages_fetched", Integer, nullable=False),
+    Column("pages_unchanged", Integer, nullable=False),
+    Column("pages_changed", Integer, nullable=False),
+    Column("pages_blocked", Integer, nullable=False),
+    Column("entities_extracted", Integer, nullable=False),
+    Column("error_summary", Text, nullable=True),
+    Column("failure_logs_json", Text, nullable=True),
+    Column("started_at", UTCDateTime, nullable=False),
+    Column("finished_at", UTCDateTime, nullable=True),
+    CheckConstraint("engine IN ('scrapy', 'http', 'playwright')", name="web_intel_run_engine"),
+    CheckConstraint("status IN ('running', 'completed', 'partial', 'blocked', 'failed')", name="web_intel_run_status"),
+    Index("ix_web_intel_runs_source_started", "source_id", "started_at"),
+)
+"""Per-run audit, compliance, and request-budget tracking for web intelligence crawls."""
+
+web_intel_documents = Table(
+    "web_intel_documents",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("source_id", Integer, ForeignKey("web_intel_sources.id", ondelete="CASCADE"), nullable=False),
+    Column("url", String(2000), nullable=False),
+    Column("canonical_url", String(2000), nullable=False, unique=True),
+    Column("content_type", String(120), nullable=True),
+    Column("http_status", Integer, nullable=True),
+    Column("access_status", String(32), nullable=False),
+    Column("title", String(500), nullable=True),
+    Column("description", Text, nullable=True),
+    Column("author", String(200), nullable=True),
+    Column("published_at", String(80), nullable=True),
+    Column("text_content", Text, nullable=False),
+    Column("metadata_json", Text, nullable=False),
+    Column("links_json", Text, nullable=False),
+    Column("tables_json", Text, nullable=False),
+    Column("raw_evidence_excerpt", Text, nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("version_count", Integer, nullable=False),
+    Column("ai_summary", Text, nullable=True),
+    Column("ai_provider", String(80), nullable=True),
+    Column("first_seen_at", UTCDateTime, nullable=False),
+    Column("last_fetched_at", UTCDateTime, nullable=False),
+    Column("last_changed_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "access_status IN ('ok', 'access_restricted', 'robots_disallowed', 'captcha_blocked', 'error')",
+        name="web_intel_doc_access_status",
+    ),
+    Index("ix_web_intel_docs_source_id", "source_id"),
+    Index("ix_web_intel_docs_content_hash", "content_hash"),
+    Index("ix_web_intel_docs_last_fetched", "last_fetched_at"),
+)
+"""Canonical current document records with provenance, bounded raw evidence, and change hashes."""
+
+web_intel_document_versions = Table(
+    "web_intel_document_versions",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("document_id", Integer, ForeignKey("web_intel_documents.id", ondelete="CASCADE"), nullable=False),
+    Column("crawl_run_id", Integer, ForeignKey("web_intel_crawl_runs.id", ondelete="SET NULL"), nullable=True),
+    Column("version_number", Integer, nullable=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("title", String(500), nullable=True),
+    Column("text_excerpt", Text, nullable=False),
+    Column("diff_summary", Text, nullable=True),
+    Column("captured_at", UTCDateTime, nullable=False),
+    UniqueConstraint("document_id", "version_number"),
+    Index("ix_web_intel_versions_doc", "document_id", "captured_at"),
+)
+"""Historical document snapshots and diff summaries for content change monitoring."""
+
+web_intel_entities = Table(
+    "web_intel_entities",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("document_id", Integer, ForeignKey("web_intel_documents.id", ondelete="CASCADE"), nullable=False),
+    Column("entity_type", String(32), nullable=False),
+    Column("chain", String(24), nullable=False),
+    Column("value", String(200), nullable=False),
+    Column("normalized_value", String(200), nullable=False),
+    Column("context_snippet", Text, nullable=False),
+    Column("extraction_method", String(24), nullable=False),
+    Column("confidence", Float, nullable=False),
+    Column("verification_status", String(24), nullable=False),
+    Column("correlated_wallet_id", Integer, nullable=True),
+    Column("correlated_entity_id", Integer, nullable=True),
+    Column("on_watchlist", Boolean, nullable=False),
+    Column("corroboration_notes", Text, nullable=True),
+    Column("created_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "entity_type IN ('eth_address', 'sol_address', 'eth_tx_hash', 'sol_tx_sig', 'contract_address', 'protocol_name')",
+        name="web_intel_entity_type",
+    ),
+    CheckConstraint("chain IN ('ethereum', 'solana', 'multi', 'unknown')", name="web_intel_entity_chain"),
+    CheckConstraint("extraction_method IN ('regex', 'selector', 'ai')", name="web_intel_entity_method"),
+    CheckConstraint("verification_status IN ('unverified', 'corroborated', 'disputed')", name="web_intel_entity_verification"),
+    UniqueConstraint("document_id", "entity_type", "normalized_value"),
+    Index("ix_web_intel_entities_norm", "chain", "normalized_value"),
+    Index("ix_web_intel_entities_type", "entity_type"),
+    Index("ix_web_intel_entities_watchlist", "on_watchlist"),
+)
+"""Extracted crypto addresses, tx hashes, contracts, and protocol names (unverified by default)."""
+
+V28_TABLES = (
+    web_intel_sources,
+    web_intel_crawl_runs,
+    web_intel_documents,
+    web_intel_document_versions,
+    web_intel_entities,
+)
+
+
+# ============================================================================ v29 tables
+# Storage-efficient genesis-to-present intelligence: bounded streaming, compact aggregates,
+# canonical content-hashed evidence deduplication, TTL raw buffer, reprocessing, and hard
+# protection guards.
+
+historical_stream_runs = Table(
+    "historical_stream_runs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("stream", String(40), nullable=False),
+    Column("mode", String(24), nullable=False),
+    Column("ruleset_hash", String(64), nullable=False),
+    Column("from_pos", Integer, nullable=True),
+    Column("to_pos", Integer, nullable=True),
+    Column("status", String(24), nullable=False),
+    Column("started_at", UTCDateTime, nullable=False),
+    Column("finished_at", UTCDateTime, nullable=True),
+    Column("blocks_processed", Integer, nullable=False, server_default="0"),
+    Column("transactions_examined", Integer, nullable=False, server_default="0"),
+    Column("relevant_retained", Integer, nullable=False, server_default="0"),
+    Column("raw_discarded", Integer, nullable=False, server_default="0"),
+    Column("storage_bytes_delta", Integer, nullable=False, server_default="0"),
+    Column("gaps_recorded", Integer, nullable=False, server_default="0"),
+    Column("provider_failures", Integer, nullable=False, server_default="0"),
+    Column("provider_failures_json", Text, nullable=False, server_default="[]"),
+    Column("providers_json", Text, nullable=False, server_default="[]"),
+    Column("message", String(500), nullable=True),
+    CheckConstraint(
+        "mode IN ('gap_fill', 'backward', 'reprocess', 'bigquery_solana', 'live_window')",
+        name="hist_stream_mode",
+    ),
+    CheckConstraint(
+        "status IN ('running', 'succeeded', 'partial', 'paused_budget', 'blocked', 'failed')",
+        name="hist_stream_status",
+    ),
+    Index("ix_hist_runs_chain_started", "chain", "started_at"),
+)
+"""Per-run telemetry for bounded genesis-to-present historical streaming."""
+
+historical_window_aggregates = Table(
+    "historical_window_aggregates",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("stream", String(40), nullable=False),
+    Column("from_pos", Integer, nullable=False),
+    Column("to_pos", Integer, nullable=False),
+    Column("blocks_processed", Integer, nullable=False, server_default="0"),
+    Column("empty_positions", Integer, nullable=False, server_default="0"),
+    Column("tx_examined", Integer, nullable=False, server_default="0"),
+    Column("tx_succeeded", Integer, nullable=False, server_default="0"),
+    Column("tx_failed", Integer, nullable=False, server_default="0"),
+    Column("native_volume_raw", String(100), nullable=False, server_default="0"),
+    Column("unique_addresses_est", Integer, nullable=False, server_default="0"),
+    Column("token_transfers_seen", Integer, nullable=False, server_default="0"),
+    Column("relevant_retained", Integer, nullable=False, server_default="0"),
+    Column("raw_discarded", Integer, nullable=False, server_default="0"),
+    Column("ruleset_hash", String(64), nullable=False),
+    Column("computed_at", UTCDateTime, nullable=False),
+    Column("protected", Boolean, nullable=False, server_default="0"),
+    CheckConstraint("to_pos >= from_pos", name="hist_agg_pos_order"),
+    UniqueConstraint("chain", "stream", "from_pos", "to_pos", "ruleset_hash"),
+    Index("ix_hist_agg_chain_pos", "chain", "stream", "from_pos"),
+)
+"""Compact per-window aggregates for unrelated historical activity (~150 bytes/window)."""
+
+evidence_blobs = Table(
+    "evidence_blobs",
+    metadata,
+    Column("sha256", String(64), primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("kind", String(40), nullable=False),
+    Column("ref_count", Integer, nullable=False, server_default="1"),
+    Column("size_bytes", Integer, nullable=False),
+    Column("compressed_bytes", Integer, nullable=False),
+    Column("body_zlib", LargeBinary, nullable=False),
+    Column("protected", Boolean, nullable=False, server_default="0"),
+    Column("protection_reason", String(120), nullable=True),
+    Column("first_seen_at", UTCDateTime, nullable=False),
+    Column("last_accessed_at", UTCDateTime, nullable=False),
+    Column("expires_at", UTCDateTime, nullable=True),
+    Index("ix_evidence_blobs_chain_kind", "chain", "kind"),
+    Index("ix_evidence_blobs_expires", "expires_at"),
+)
+"""Canonicalized, SHA-256 content-hashed deduplicated evidence payloads."""
+
+raw_response_buffer = Table(
+    "raw_response_buffer",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("sha256", String(64), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("provider_id", String(64), nullable=False),
+    Column("method", String(64), nullable=False),
+    Column("position", Integer, nullable=True),
+    Column("item_ref", String(120), nullable=True),
+    Column("category", String(24), nullable=False),
+    Column("size_bytes", Integer, nullable=False),
+    Column("compressed_bytes", Integer, nullable=False),
+    Column("body_zlib", LargeBinary, nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    Column("expires_at", UTCDateTime, nullable=False),
+    Column("promoted_to_sha256", String(64), nullable=True),
+    CheckConstraint(
+        "category IN ('raw_buffer', 'on_demand_cache')",
+        name="raw_buf_category",
+    ),
+    Index("ix_raw_buf_lookup", "chain", "method", "item_ref"),
+    Index("ix_raw_buf_expires", "expires_at"),
+    Index("ix_raw_buf_sha", "sha256"),
+)
+"""Ephemeral TTL raw provider responses & on-demand cache; promoted to evidence_blobs if relevant."""
+
+historical_reprocess_runs = Table(
+    "historical_reprocess_runs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("stream", String(40), nullable=False),
+    Column("old_ruleset_hash", String(64), nullable=True),
+    Column("new_ruleset_hash", String(64), nullable=False),
+    Column("from_pos", Integer, nullable=False),
+    Column("to_pos", Integer, nullable=False),
+    Column("status", String(20), nullable=False),
+    Column("windows_total", Integer, nullable=False, server_default="0"),
+    Column("windows_done", Integer, nullable=False, server_default="0"),
+    Column("findings_added", Integer, nullable=False, server_default="0"),
+    Column("findings_superseded", Integer, nullable=False, server_default="0"),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("started_at", UTCDateTime, nullable=True),
+    Column("finished_at", UTCDateTime, nullable=True),
+    Column("detail", String(500), nullable=True),
+    CheckConstraint("to_pos >= from_pos", name="reproc_pos_order"),
+    CheckConstraint(
+        "status IN ('queued', 'running', 'completed', 'partial', 'failed')",
+        name="reproc_status",
+    ),
+    Index("ix_reproc_chain_status", "chain", "status"),
+)
+"""Queued and completed historical reprocessing runs triggered by detection/relevance rule changes."""
+
+storage_protection = Table(
+    "storage_protection",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("table_name", String(64), nullable=False),
+    Column("row_key", String(160), nullable=False),
+    Column("reason", String(40), nullable=False),
+    Column("detail", String(300), nullable=True),
+    Column("created_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "reason IN ('watched_entity', 'confirmed_finding', 'audit_record', 'raw_ref_referenced', 'manual_hold')",
+        name="storage_prot_reason",
+    ),
+    UniqueConstraint("table_name", "row_key", "reason"),
+    Index("ix_storage_prot_table", "table_name", "row_key"),
+)
+"""Hard protection markers preventing silent eviction of watched, confirmed, or audit records."""
+
+V29_TABLES = (
+    historical_stream_runs,
+    historical_window_aggregates,
+    evidence_blobs,
+    raw_response_buffer,
+    historical_reprocess_runs,
+    storage_protection,
+)

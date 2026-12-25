@@ -43,6 +43,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    css: { include: [/tokens\.css/] }, // contrast.test reads tokens.css with ?raw; Vitest otherwise returns "" for CSS
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
   },

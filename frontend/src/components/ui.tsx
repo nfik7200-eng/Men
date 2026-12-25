@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type { ApiError } from "../api/client";
+import { fmtInt } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
+import { EmptyArt } from "../viz/icons";
 
 export type Tone = "ok" | "warn" | "bad" | "idle" | "info";
 
@@ -56,6 +58,31 @@ export function Stat({ label, value, hint }: { label: string; value: ReactNode; 
   );
 }
 
+export function Figures({ label, items }: {
+  label: string;
+  items: { label: string; value: number | null; hint?: string | undefined }[];
+}) {
+  return (
+    <dl className="figures" aria-label={label}>
+      {items.map((item) => (
+        <div className="figure" key={item.label}>
+          <dt>{item.label}</dt>
+          <dd>
+            {item.value === null ? (
+              <span className="figure-missing">{item.hint ?? "Not retrieved"}</span>
+            ) : (
+              <>
+                <span className="figure-value">{fmtInt(item.value)}</span>
+                {item.hint ? <span className="figure-hint">{item.hint}</span> : null}
+              </>
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function Loading({ label = "Loading…" }: { label?: string }) {
   return (
     <div className="state state-loading" role="status" aria-live="polite">
@@ -68,6 +95,7 @@ export function Loading({ label = "Loading…" }: { label?: string }) {
 export function EmptyState({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="state state-empty">
+      <EmptyArt />
       <strong>{title}</strong>
       {children ? <div className="state-body">{children}</div> : null}
     </div>

@@ -115,4 +115,21 @@ describe("provider intelligence console", () => {
     expect(await screen.findByRole("table", { name: "Provider capability profiles" })).toBeInTheDocument();
     vi.restoreAllMocks();
   });
+
+  it("shows providers by state above the registry", async () => {
+    installFakeBackend();
+    renderAt("/providers");
+    const registry = await screen.findByRole("table", { name: "Provider registry" });
+    const states = screen.getByRole("table", { name: "Providers by state" });
+    expect(states.compareDocumentPosition(registry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("sorts the registry by last success", async () => {
+    const user = userEvent.setup();
+    installFakeBackend();
+    renderAt("/providers");
+    const registry = await screen.findByRole("table", { name: "Provider registry" });
+    await user.click(within(registry).getByRole("button", { name: /Last success/ }));
+    expect(within(registry).getByRole("columnheader", { name: /Last success/ })).toHaveAttribute("aria-sort", "ascending");
+  });
 });

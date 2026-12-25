@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from bip.chains.solana.parse import SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM
+from bip.contracts.blockchain import is_evm_chain
 from bip.intel.common import J, iso, label, transfer_evidence, tx_evidence, verification_summary
 from bip.intel.dataset import TransferRow, WalletDataset, scale
 
@@ -234,7 +235,7 @@ def coverage(ds: WalletDataset) -> J:
         "discovery_method": (
             "Transfer logs (ERC-20/721) within scanned block windows; plain ETH transfers "
             "without logs and internal transfers are not discovered"
-            if ds.chain == "ethereum"
+            if is_evm_chain(ds.chain)
             else "getSignaturesForAddress, most recent signatures per run"
         ),
     }
@@ -247,9 +248,9 @@ def limitations(ds: WalletDataset) -> list[str]:
         "Counterparties are observed transfer parties; no ownership, identity or intent is "
         "implied.",
     ]
-    if ds.chain == "ethereum":
+    if is_evm_chain(ds.chain):
         out.append(
-            "Ethereum activity is discovered through Transfer logs only; plain ETH "
+            "EVM activity is discovered through Transfer logs only; plain ETH "
             "transfers and internal transfers can be missing."
         )
     if ds.truncated:

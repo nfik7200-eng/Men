@@ -10,7 +10,7 @@ from bip.api.schemas import ChainStatus, NetworkObservationOut
 from bip.chains.ethereum.adapter import EthereumAdapter
 from bip.chains.identity import EXPECTED_IDENTITY
 from bip.chains.solana.adapter import SolanaAdapter
-from bip.contracts.blockchain import get_chain
+from bip.contracts.blockchain import KNOWN_CHAINS, get_chain, is_evm_chain
 from bip.db.errors import InvalidRecordError, RecordNotFoundError
 from bip.db.types import utcnow
 from bip.providers.status import all_views
@@ -19,7 +19,9 @@ router = APIRouter(tags=["chains"])
 ChainPath = Annotated[str, Path(min_length=1, max_length=32)]
 
 CONNECTED_WITHIN = timedelta(minutes=30)
-ADAPTER_CHAINS = frozenset({"ethereum", "solana"})
+ADAPTER_CHAINS = frozenset(KNOWN_CHAINS)
+"""Every known chain has a read adapter: the EVM adapter serves all EVM chains, plus Solana.
+Whether a chain is served also depends on settings (see chain_is_served)."""
 
 
 def _observation(ctx: AppContext, chain: str) -> NetworkObservationOut | None:
@@ -35,7 +37,7 @@ def chain_statuses(ctx: AppContext) -> list[ChainStatus]:
     views = all_views(ctx.registry, ctx.provider_state.states(), ctx.router.environ)
     now = utcnow()
     out: list[ChainStatus] = []
-    for chain_id in ctx.settings.enabled_chains:
+    for chain_id in served_chains(ctx):
         spec = get_chain(chain_id)
         stats = ctx.repo.chain_data_stats(chain_id)
         chain_views = [v for v in views if chain_id in v.spec.chains and v.spec.has_adapter]
@@ -79,12 +81,30 @@ def chain_statuses(ctx: AppContext) -> list[ChainStatus]:
     return out
 
 
+def chain_is_served(ctx: AppContext, chain: str) -> bool:
+    """Enabled chains are served. Extra EVM chains (Base, Arbitrum, BNB) are served once their
+    scan is switched on (workers.extra_evm_scan_enabled) or they are listed in enabled_chains;
+    by default they stay off, exactly as before."""
+    if chain in ctx.settings.enabled_chains:
+        return True
+    w = ctx.settings.workers
+    return bool(w.extra_evm_scan_enabled) and chain in w.extra_evm_chains and is_evm_chain(chain)
+
+
+def served_chains(ctx: AppContext) -> list[str]:
+    out = list(ctx.settings.enabled_chains)
+    for c in ctx.settings.workers.extra_evm_chains:
+        if c not in out and chain_is_served(ctx, c):
+            out.append(c)
+    return out
+
+
 def _require_chain(ctx: AppContext, chain: str) -> None:
     try:
         get_chain(chain)
     except ValueError as exc:
         raise InvalidRecordError(str(exc)) from None
-    if chain not in ctx.settings.enabled_chains or chain not in ADAPTER_CHAINS:
+    if not chain_is_served(ctx, chain) or chain not in ADAPTER_CHAINS:
         raise InvalidRecordError(f"chain {chain!r} is not enabled or has no adapter")
 
 
@@ -109,8 +129,8 @@ def latest_block(ctx: WritableContext, chain: ChainPath) -> NetworkObservationOu
     """Fetch the current head from an eligible provider (identity-verified), store and return it."""
     _require_chain(ctx, chain)
     store = ctx.ingestor.store
-    if chain == "ethereum":
-        a = EthereumAdapter(ctx.router, raw_sink=store)
+    if is_evm_chain(chain):
+        a = EthereumAdapter(ctx.router, raw_sink=store, chain=chain)
         pair = a.block("latest")
         if pair is None:
             raise RecordNotFoundError("provider returned no latest block")
@@ -118,7 +138,7 @@ def latest_block(ctx: WritableContext, chain: ChainPath) -> NetworkObservationOu
         fin = a.finalized_block()
         store.record_network_observation(
             chain=chain,
-            network="mainnet",
+            network=get_chain(chain).network,
             provider_id=src.provider_id,
             identity=EXPECTED_IDENTITY[chain].label,
             head_block=head.number,

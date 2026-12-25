@@ -386,6 +386,85 @@ def _repair_pre_merge_local_line(conn: Connection) -> None:
         table.create(conn, checkfirst=True)
 
 
+def _alert_deliveries(conn: Connection) -> None:
+    """v23: the external alert delivery outbox. Additive, idempotent."""
+    for table in schema.V23_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _web_feeds(conn: Connection) -> None:
+    """v24: web feed state and items. Additive, idempotent."""
+    for table in schema.V24_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _sources(conn: Connection) -> None:
+    """v25: keyed REST integration records and provider prices. Additive, idempotent."""
+    for table in schema.V25_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _bigquery_usage(conn: Connection) -> None:
+    """v26: BigQuery monthly scan ledger. Additive, idempotent."""
+    for table in schema.V26_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _external_intel_and_unseen_ml(conn: Connection) -> None:
+    """v27: free non-RPC intel snapshots, ML training samples, and unseen-eval ledger."""
+    for table in schema.V27_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _web_intel_tables(conn: Connection) -> None:
+    """v28: Web Intelligence Scraper tables and optional SQLite FTS5 search index."""
+    for table in schema.V28_TABLES:
+        table.create(conn, checkfirst=True)
+    try:
+        conn.execute(
+            text(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS web_intel_documents_fts "
+                "USING fts5(document_id UNINDEXED, title, description, text_content, ai_summary)"
+            )
+        )
+    except Exception:
+        pass
+
+
+def _historical_genesis_tables(conn: Connection) -> None:
+    """v29: Storage-efficient genesis-to-present intelligence tables."""
+    for table in schema.V29_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _apply_ddl(conn: Connection, ddl: str) -> None:
+    from bip.classification.ddl import statements
+
+    for stmt in statements(ddl):
+        conn.execute(text(stmt))
+
+
+def _classification_taxonomy(conn: Connection) -> None:
+    """v30: classification taxonomy registry (additive)."""
+    from bip.classification.ddl import V30_TAXONOMY
+
+    _apply_ddl(conn, V30_TAXONOMY)
+
+
+def _classification_assignments(conn: Connection) -> None:
+    """v31: classification subjects, assignments, evidence, reviews, summaries (additive)."""
+    from bip.classification.ddl import V31_ASSIGNMENTS
+
+    _apply_ddl(conn, V31_ASSIGNMENTS)
+
+
+def _unknown_discovery(conn: Connection) -> None:
+    """v32: unknown-discovery observations, clusters, candidates and run log (additive)."""
+    from bip.classification.ddl import V32_DISCOVERY
+
+    _apply_ddl(conn, V32_DISCOVERY)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial operational schema", _initial_schema),
     Migration(
@@ -411,6 +490,16 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(20, "investigation cases, evidence, hypotheses and leads", _investigation_cases),
     Migration(21, "human-in-the-loop curation feedback", _curation_feedback),
     Migration(22, "repair databases from the pre-merge local line", _repair_pre_merge_local_line),
+    Migration(23, "alert delivery outbox", _alert_deliveries),
+    Migration(24, "web feeds", _web_feeds),
+    Migration(25, "keyed REST integrations and prices", _sources),
+    Migration(26, "BigQuery monthly scan ledger", _bigquery_usage),
+    Migration(27, "free non-RPC intel snapshots and unseen ML tables", _external_intel_and_unseen_ml),
+    Migration(28, "web intelligence scraper tables and FTS5 index", _web_intel_tables),
+    Migration(29, "storage-efficient genesis-to-present intelligence tables", _historical_genesis_tables),
+    Migration(30, "classification taxonomy registry", _classification_taxonomy),
+    Migration(31, "classification assignments and behaviour summaries", _classification_assignments),
+    Migration(32, "unknown discovery observations, clusters and candidates", _unknown_discovery),
 )
 assert MIGRATIONS[-1].version == schema.SCHEMA_VERSION  # noqa: S101 - import-time invariant
 

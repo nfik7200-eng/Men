@@ -23,6 +23,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
+from bip.contracts.blockchain import is_evm_chain
 from bip.db import schema
 from bip.db.canonical import canonical_transaction, orphaned_tx_ids
 from bip.db.repository import Repository
@@ -42,7 +43,7 @@ def account_type(repo: Repository, ds: WalletDataset) -> J:
     t, tr, bc = schema.transactions, schema.transfers, schema.balance_changes
     a, chain = ds.address, ds.chain
     with repo.transaction() as conn:
-        if chain == "ethereum":
+        if is_evm_chain(chain):
             created = conn.execute(
                 select(t.c.tx_id).where(
                     t.c.chain == chain, t.c.created_contract == a, canonical_transaction()

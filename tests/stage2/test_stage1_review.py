@@ -36,7 +36,7 @@ from tests.stage2.fakes import (
 )
 from tests.stage2.test_ingestion_api import API, Env
 
-TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PQnBqCXEpPxuEb"
+TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 
 
 @pytest.fixture

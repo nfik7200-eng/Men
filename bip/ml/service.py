@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import insert, select
 
 from bip.config.settings import Settings
+from bip.contracts.blockchain import is_evm_chain
 from bip.db import schema
 from bip.db.errors import RecordNotFoundError
 from bip.db.repository import Repository, canonical_address
@@ -79,7 +80,7 @@ class ModelRef(_Strict):
 class ClassificationResult(_Strict):
     classification_id: str
     wallet_address: str
-    chain: Literal["ethereum", "solana"]
+    chain: str  # any chain in the chain registry
     classification_timestamp: str
     as_of: str
     status: Literal["classified", "classified_with_limitations", "insufficient_evidence"]
@@ -124,6 +125,10 @@ class ClassificationService:
                 if row is not None:
                     return _model_row(row)
         return None
+
+    def load_artifact(self, model: J) -> J:
+        """The verified artifact of a registered model (hash-checked, cached)."""
+        return self._artifact(model)
 
     def _artifact(self, model: J) -> J:
         key = (model["name"], model["version"])
@@ -223,9 +228,9 @@ class ClassificationService:
                 "prediction is shown."
             )
             model = None
-        if ref.chain == "ethereum":
+        if is_evm_chain(ref.chain):
             limitations.append(
-                "Ethereum activity is discovered via Transfer logs; plain ETH "
+                "EVM activity is discovered via Transfer logs; plain ETH "
                 "transfers and internal transfers can be missing."
             )
         enough = (fv.values["tx_count"] or 0) >= self._settings.ml.min_tx_for_classification

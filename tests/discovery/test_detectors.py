@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import Engine, text
 
 from bip.config import load_settings
+from bip.contracts.blockchain import EVM_CHAINS
 from bip.db.engine import create_db_engine
 from bip.db.repository import Repository
 from bip.discovery.service import DiscoveryService
@@ -226,7 +227,8 @@ def test_contract_deployment_and_repeat_deployer(engine: Engine) -> None:
 def test_solana_has_no_deployment_detector(engine: Engine) -> None:
     svc = service(engine)
     info = {d["id"]: d for d in svc.detectors()}
-    assert info["new_contract_deployment"]["chains"] == ["ethereum"]
+    # Contract deployment exists on every EVM chain, so the detector covers all of them.
+    assert info["new_contract_deployment"]["chains"] == list(EVM_CHAINS)
     assert SOL not in info["new_contract_deployment"]["chains"]
 
 

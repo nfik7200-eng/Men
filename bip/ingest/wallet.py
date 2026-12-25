@@ -25,11 +25,12 @@ from typing import cast
 from bip.chains.common import ParseError, SourceInfo, arr
 from bip.chains.ethereum import parse as eth
 from bip.chains.ethereum.adapter import EthereumAdapter
+from bip.chains.identity import EXPECTED_IDENTITY
 from bip.chains.solana import parse as sol
 from bip.chains.solana.adapter import SolanaAdapter
 from bip.chains.solana.parse import TOKEN_2022_PROGRAM, TOKEN_PROGRAM
 from bip.config.settings import Settings
-from bip.contracts.blockchain import SlotPosition, family_of
+from bip.contracts.blockchain import SlotPosition, family_of, get_chain
 from bip.contracts.identifiers import SolanaTxRef
 from bip.contracts.provenance import Finality, IngestionMethod, Provenance, SourceKind
 from bip.core.logging import get_logger
@@ -105,6 +106,7 @@ class WalletIngestor:
         self._repo = repo
         self._store = ObservationStore(repo)
         self._cfg = settings.ingest
+        self._evm_chain = "ethereum"
 
     @property
     def store(self) -> ObservationStore:
@@ -122,7 +124,10 @@ class WalletIngestor:
         message = ""
         try:
             if family_of(ref.chain).value == "evm":
-                adapter = EthereumAdapter(self._router, raw_sink=self._store, budget=budget)
+                adapter = EthereumAdapter(
+                    self._router, raw_sink=self._store, budget=budget, chain=ref.chain
+                )
+                self._evm_chain = ref.chain
                 self._run_ethereum(run_id, adapter, ref.address, n, stats)
             else:
                 adapter = SolanaAdapter(self._router, raw_sink=self._store, budget=budget)
@@ -202,10 +207,10 @@ class WalletIngestor:
         finalized = finalized_pair[0].number if finalized_pair else None
         self._store_eth_block(head, head_src, finalized)
         self._store.record_network_observation(
-            chain="ethereum",
-            network="mainnet",
+            chain=self._evm_chain,
+            network=get_chain(self._evm_chain).network,
             provider_id=head_src.provider_id,
-            identity="chain id 1",
+            identity=EXPECTED_IDENTITY[self._evm_chain].label,
             head_block=head.number,
             head_hash=head.hash,
             head_time=head.timestamp,
@@ -232,7 +237,7 @@ class WalletIngestor:
         )
 
         # Plan the scan newest-first and skip the already-scanned contiguous interval.
-        cur = self._store.cursor("ethereum", wallet)
+        cur = self._store.cursor(self._evm_chain, wallet)
         lower = max(0, head.number - self._cfg.ethereum_lookback_blocks + 1)
         chunk = self._cfg.ethereum_log_chunk_blocks
         windows: list[tuple[int, int]] = []
@@ -284,7 +289,9 @@ class WalletIngestor:
         try:
             for txh in selected:
                 stats.transactions_seen += 1
-                self._store.link_wallet_activity("ethereum", wallet, txh, "transfer_log", run_id)
+                self._store.link_wallet_activity(
+                    self._evm_chain, wallet, txh, "transfer_log", run_id
+                )
                 try:
                     if self._ingest_eth_tx(
                         run_id, a, wallet, txh, logs, block_cache, finalized, stats
@@ -308,7 +315,7 @@ class WalletIngestor:
             )
             if interval is not None:
                 self._store.save_cursor(
-                    "ethereum",
+                    self._evm_chain,
                     wallet,
                     Cursor(scanned_from_block=interval[0], scanned_to_block=interval[1]),
                     run_id,
@@ -328,7 +335,10 @@ class WalletIngestor:
     ) -> None:
         """Re-fetch stored transactions that have no receipt yet (bounded, attempt-limited)."""
         pending = self._store.ethereum_partials(
-            wallet, self._cfg.ethereum_partial_repair_limit, self._cfg.repair_max_attempts
+            wallet,
+            self._cfg.ethereum_partial_repair_limit,
+            self._cfg.repair_max_attempts,
+            chain=self._evm_chain,
         )
         block_cache: dict[int, tuple[eth.BlockHeader, SourceInfo]] = {}
         for txh in pending:
@@ -350,7 +360,9 @@ class WalletIngestor:
         """
         checked = upgraded = mismatched = 0
         orphaned_total = stale_total = signals_total = relationships_total = 0
-        pending = self._store.ethereum_blocks_not_final(finalized.number, _FINALITY_CHECKS_PER_RUN)
+        pending = self._store.ethereum_blocks_not_final(
+            finalized.number, _FINALITY_CHECKS_PER_RUN, chain=self._evm_chain
+        )
         for number, stored_hash in pending:
             if number == finalized.number:
                 canonical = finalized.hash
@@ -368,7 +380,9 @@ class WalletIngestor:
                 canonical = pair[0].hash
             checked += 1
             if canonical == stored_hash:
-                upgraded += self._store.mark_ethereum_block_finalized(number, stored_hash)
+                upgraded += self._store.mark_ethereum_block_finalized(
+                    number, stored_hash, chain=self._evm_chain
+                )
             else:
                 mismatched += 1
                 effects = self._store.mark_ethereum_block_orphaned(
@@ -376,6 +390,7 @@ class WalletIngestor:
                     stored_hash,
                     f"block {number} is no longer canonical: its hash differs from the chain at a "
                     "finalized height",
+                    chain=self._evm_chain,
                 )
                 orphaned_total += effects.transactions
                 stale_total += effects.analyses_stale
@@ -448,7 +463,12 @@ class WalletIngestor:
                 else Finality.OBSERVED
             )
             parsed = eth.parse_transaction(
-                raw_tx, raw_receipt, block_time=header.timestamp, src=tx_src, finality=finality
+                raw_tx,
+                raw_receipt,
+                block_time=header.timestamp,
+                src=tx_src,
+                finality=finality,
+                chain=self._evm_chain,
             )
         except ParseError as exc:
             code = "reorg_detected" if exc.field == "receipt.blockHash" else "parse_error"
@@ -507,7 +527,13 @@ class WalletIngestor:
             if eth.obj(raw_log, "log").get("transactionHash") != txh:
                 continue
             try:
-                lg = eth.parse_log(raw_log, lsrc, block_time=header.timestamp, finality=finality)
+                lg = eth.parse_log(
+                    raw_log,
+                    lsrc,
+                    block_time=header.timestamp,
+                    finality=finality,
+                    chain=self._evm_chain,
+                )
             except ParseError as exc:
                 self._error(run_id, stats, "eth_log", "parse_error", str(exc), txh)
                 continue
@@ -542,7 +568,7 @@ class WalletIngestor:
                 },
             ):
                 stats.transfers_stored += 1
-        self._repo.observe_wallet("ethereum", wallet, header.timestamp, tx.provenance)
+        self._repo.observe_wallet(self._evm_chain, wallet, header.timestamp, tx.provenance)
         return raw_receipt is not None
 
     def _store_eth_block(self, h: eth.BlockHeader, src: SourceInfo, finalized: int | None) -> None:
@@ -551,9 +577,9 @@ class WalletIngestor:
             if finalized is not None and h.number <= finalized
             else Finality.OBSERVED
         )
-        block = eth.to_block_contract(h, src, finality)
+        block = eth.to_block_contract(h, src, finality, chain=self._evm_chain)
         self._store.store_block(
-            chain="ethereum",
+            chain=self._evm_chain,
             block_hash=h.hash,
             block_number=h.number,
             slot=None,

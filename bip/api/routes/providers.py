@@ -17,6 +17,7 @@ from bip.api.schemas import (
 from bip.chains.common import integer
 from bip.chains.ethereum.parse import quantity
 from bip.chains.identity import EXPECTED_IDENTITY, identity_matches
+from bip.contracts.blockchain import is_evm_chain
 from bip.core.exceptions import BIPError
 from bip.db.types import utcnow
 from bip.providers.state import HealthCheckRecord
@@ -149,7 +150,7 @@ def health_check(ctx: WritableContext, provider_id: ProviderId):
         observed = str(identity.result)[:100]
         if not identity_matches(chain, identity.result):
             outcome, detail = "network_mismatch", f"expected {EXPECTED_IDENTITY[chain].label}"
-        elif chain == "ethereum":
+        elif is_evm_chain(chain):
             head = ctx.router.call(chain, "eth_blockNumber", [], provider_id=spec.id)
             head_block = quantity(head.result, "eth_blockNumber")
             ok, outcome = True, "ok"

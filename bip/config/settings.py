@@ -13,7 +13,9 @@ with :func:`bip.security.secrets.read_secret`.
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
@@ -281,6 +283,65 @@ class WorkersSettings(BaseModel):
     expansion_enabled: bool = False
     """Bounded relationship expansion (``discovery_expansion`` job; local only). Off by default."""
     expansion_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 120
+    prices_enabled: bool = False
+    """Refresh CoinGecko prices (``price_refresh`` job). Contacts CoinGecko."""
+    prices_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
+    dune_enabled: bool = False
+    """Fetch the latest results of the configured Dune queries (``dune_refresh`` job)."""
+    dune_interval_minutes: Annotated[int, Field(ge=15, le=7 * 24 * 60)] = 360
+    lake_export_enabled: bool = False
+    """Copy newly stored transactions and transfers into the Silver lake (``lake_export`` job;
+    local only)."""
+    lake_export_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
+    web_feeds_enabled: bool = False
+    """Fetch the configured web feeds (``web_feeds`` job). Contacts external sites."""
+    web_feeds_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 60
+    auto_promote_enabled: bool = False
+    """Promote high-confidence open signals to a system watchlist (local only)."""
+    auto_promote_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
+    auto_promote_min_score: Annotated[float, Field(ge=0.0, le=100.0)] = 65.0
+    auto_promote_min_confidence: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4
+    auto_promote_max_per_run: Annotated[int, Field(ge=1, le=50)] = 5
+    auto_promote_max_watchlist_entries: Annotated[int, Field(ge=1, le=500)] = 50
+    auto_promote_watchlist_name: Annotated[str, Field(min_length=1, max_length=80)] = (
+        "autonomous-signals"
+    )
+    auto_research_enabled: bool = False
+    """Run bounded local-AI/deterministic research on top unresearched signals."""
+    auto_research_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
+    auto_research_max_per_run: Annotated[int, Field(ge=1, le=5)] = 1
+    auto_research_min_score: Annotated[float, Field(ge=0.0, le=100.0)] = 65.0
+    auto_research_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 24
+    provider_health_enabled: bool = False
+    """Scheduled RPC provider health probe (contacts configured providers)."""
+    provider_health_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
+    freshness_watchdog_enabled: bool = False
+    """Check stored chain freshness and raise deduplicated alerts when stale (local only)."""
+    freshness_watchdog_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
+    gap_backfill_enabled: bool = False
+    gap_backfill_interval_minutes: Annotated[int, Field(ge=5, le=1440)] = 30
+    gap_backfill_max_blocks_per_run: Annotated[int, Field(ge=1, le=200)] = 10
+    gap_backfill_max_rpc_calls_per_run: Annotated[int, Field(ge=2, le=500)] = 25
+    gap_backfill_min_spare_budget_ratio: Annotated[float, Field(ge=0.0, le=1.0)] = 0.25
+    historical_stream_enabled: bool = False
+    historical_stream_interval_minutes: Annotated[int, Field(ge=5, le=1440)] = 30
+    extra_evm_scan_enabled: bool = False
+    extra_evm_chains: tuple[str, ...] = ('base', 'arbitrum', 'bnb')
+    catalyst_brief_enabled: bool = False
+    worthy_wallets_enabled: bool = False
+    """Qualify worthy wallets and refresh opportunity leads (local DB only by default)."""
+    worthy_wallets_interval_minutes: Annotated[int, Field(ge=10, le=24 * 60)] = 60
+    free_data_enrichment_enabled: bool = True
+    """Periodically fetch and persist zero-key non-RPC wallet, pool, and market intel for ML."""
+    free_data_enrichment_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 60
+    free_data_enrichment_wallets_per_run: Annotated[int, Field(ge=5, le=200)] = 25
+    web_intel_enabled: bool = False
+    """Periodically crawl enabled Web Intelligence sources (robots.txt + rate-limited). CONTACTS EXTERNAL SITES."""
+    web_intel_interval_minutes: Annotated[int, Field(ge=15, le=24 * 60)] = 180
+    web_intel_sources_per_run: Annotated[int, Field(ge=1, le=25)] = 5
+    catalyst_brief_interval_minutes: Annotated[int, Field(ge=15, le=1440)] = 120
+    freshness_stale_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
+    freshness_alert_cooldown_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6
     max_backoff_hours: Annotated[int, Field(ge=1, le=72)] = 24
     closed_signal_retention_days: Annotated[int, Field(ge=1, le=3650)] = 90
     job_history_days: Annotated[int, Field(ge=1, le=3650)] = 90
@@ -300,6 +361,9 @@ class CollectorSettings(BaseModel):
     """Finalized blocks read per run (one full-block call each)."""
     initial_lookback_blocks: Annotated[int, Field(ge=1, le=1000)] = 20
     """Where the very first run starts, counted back from the finalized head."""
+    max_lag_blocks: Annotated[int, Field(ge=10, le=1_000_000)] = 2_000
+    """When the cursor is further behind the finalized head than this, jump to the head and
+    record the skipped range as a coverage gap instead of reading ever-staler blocks."""
     min_native_value_eth: Annotated[int, Field(ge=1, le=1_000_000)] = 10
     """A top-level native transfer is stored when it moves at least this much ETH."""
     max_receipts_per_run: Annotated[int, Field(ge=1, le=150)] = 40
@@ -502,6 +566,40 @@ class ProbeSettings(BaseModel):
     """Distance below the finalized slot for the single historical-block sample."""
 
 
+FilterName = Literal[
+    "human_verified",
+    "point_in_time",
+    "finite_values",
+    "feature_completeness",
+    "label_conflict",
+    "deduplicate",
+    "per_entity_cap",
+]
+FILTER_NAMES: tuple[FilterName, ...] = (
+    "human_verified",
+    "point_in_time",
+    "finite_values",
+    "feature_completeness",
+    "label_conflict",
+    "deduplicate",
+    "per_entity_cap",
+)
+"""Training-data filter names in pipeline order (the implementations are in ``bip.ml.filters``)."""
+
+
+class TrainingFilterSettings(BaseModel):
+    """Which training-data filters run and their thresholds (``BIP_ML__FILTERS__*``)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: tuple[FilterName, ...] = FILTER_NAMES
+    """Filters that run; they always run in pipeline order whatever the order given here."""
+    max_missing_fraction: Annotated[float, Field(ge=0.0, le=1.0)] = 0.5
+    """An example with a larger share of missing (``None``) features is dropped."""
+    max_examples_per_entity: Annotated[int, Field(ge=1, le=100_000)] = 5
+    """Newest examples kept per entity."""
+
+
 class MLSettings(BaseModel):
     """Wallet classification (``BIP_ML__*``). Models are trained only on request."""
 
@@ -526,6 +624,207 @@ class MLSettings(BaseModel):
     ranker is trained for that chain (below it the ranker is reported not ready)."""
     ranking_max_snapshots: Annotated[int, Field(ge=100, le=100_000)] = 5_000
     """Newest candidate feature snapshots one ranking evaluation reads (bounds its work)."""
+    filters: TrainingFilterSettings = TrainingFilterSettings()
+    continuous_training_enabled: bool = False
+    """Allow scheduled retraining of challenger models (off by default)."""
+    continuous_interval_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
+    continuous_min_new_examples: Annotated[int, Field(ge=1, le=1_000_000)] = 20
+    """New filtered examples needed since the last run before a challenger is trained."""
+    promotion_brier_tolerance: Annotated[float, Field(ge=0.0, le=1.0)] = 0.005
+    """A challenger is promoted only if its Brier score is not worse than the champion's by more
+    than this."""
+
+
+TELEGRAM_CHAT_ID_PATTERN = r"^(-?\d{1,20}|@[A-Za-z0-9_]{5,32})$"
+"""A numeric chat id or an @username. Nothing else can reach the request body or URL."""
+
+
+class AlertSettings(BaseModel):
+    """External alert delivery (``BIP_ALERTS__*``). Off by default.
+
+    The bot token is a secret, never a setting: ``BIP_TELEGRAM_BOT_TOKEN`` (or ``_FILE``).
+    Telegram allows about one message per second per chat (docs/PROVIDER_REGISTRY.md), so the
+    send interval cannot go below one second.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    telegram_enabled: bool = False
+    telegram_chat_id: Annotated[str, Field(pattern=TELEGRAM_CHAT_ID_PATTERN)] | None = None
+    max_attempts: Annotated[int, Field(ge=1, le=20)] = 5
+    retry_base_s: Annotated[float, Field(ge=1, le=3600)] = 30.0
+    per_run_limit: Annotated[int, Field(ge=1, le=200)] = 20
+    min_send_interval_s: Annotated[float, Field(ge=1.0, le=60)] = 1.0
+    delivery_interval_minutes: Annotated[int, Field(ge=1, le=60)] = 1
+    webhook_url: str | None = None
+    smtp_host: str | None = None
+    smtp_port: Annotated[int, Field(ge=1, le=65535)] = 587
+    smtp_sender: str | None = None
+    smtp_recipient: str | None = None
+    outbound_dedupe_ttl_s: Annotated[float, Field(ge=0.0, le=86400.0)] = 300.0
+    outbound_max_per_minute: Annotated[int, Field(ge=1, le=120)] = 10
+
+    @model_validator(mode="after")
+    def _chat_id_when_enabled(self) -> Self:
+        if self.telegram_enabled and self.telegram_chat_id is None:
+            raise ValueError("telegram_chat_id is required when telegram_enabled is true")
+        return self
+
+
+_CONTACT_PATTERN = r"^[A-Za-z0-9 @.+:/_()\-]{3,120}$"
+
+
+class WebSettings(BaseModel):
+    """Owner-configured web feeds (``BIP_WEB__*``; roadmap Stage 14, part).
+
+    RSS or Atom feeds are fetched only by the ``web_feeds`` job or the admin refresh, through the
+    hardened HTTPS transport, honouring robots.txt and a per-domain rate. Items are stored as
+    observations of what a feed published, never as verified facts about their content.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    feeds: Annotated[tuple[str, ...], NoDecode] = ()
+    """https feed URLs. Comma-separated in the environment."""
+    contact: Annotated[str, Field(pattern=_CONTACT_PATTERN)] | None = None
+    """Contact (e-mail or URL) added to the User-Agent so site operators can reach the owner."""
+    max_items_per_feed: Annotated[int, Field(ge=1, le=500)] = 100
+    max_feed_bytes: Annotated[int, Field(ge=10_000, le=5_000_000)] = 2_000_000
+    per_domain_rps: Annotated[float, Field(gt=0, le=1.0)] = 0.5
+    timeout_s: Annotated[float, Field(gt=0, le=30)] = 15.0
+
+    @field_validator("feeds", mode="before")
+    @classmethod
+    def _split(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return tuple(part.strip() for part in value.split(",") if part.strip())
+        return value
+
+    @field_validator("feeds")
+    @classmethod
+    def _public_https(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        from bip.core.exceptions import UnsafeURLError
+        from bip.security.url_validation import validate_url
+
+        if len(value) > 50:
+            raise ValueError("at most 50 feeds")
+        if len(set(value)) != len(value):
+            raise ValueError("feeds contains duplicates")
+        for url in value:
+            if len(url) > 500 or not url.startswith("https://"):
+                raise ValueError("each feed must be an https URL of at most 500 characters")
+            try:
+                validate_url(url)
+            except UnsafeURLError as exc:
+                raise ValueError(f"feed rejected: {exc}") from None
+        return value
+
+
+
+class WebIntelSettings(BaseModel):
+    """Web Intelligence Scraper subsystem (``BIP_WEB_INTEL__*``).
+
+    Separate from blockchain RPC ingestion. Enforces robots.txt, per-domain rate limits,
+    depth limits, and request budgets. Playwright rendering is strictly opt-in.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = True
+    default_engine: Literal["scrapy", "http", "playwright"] = "scrapy"
+    playwright_enabled: bool = False
+    """Optional JS browser rendering via Playwright. Off by default; degrades gracefully if not installed."""
+    user_agent: str = "BIP-WebIntel/1.0 (+https://bip.local/web-intel; research; robots-compliant)"
+    default_rate_limit_rps: Annotated[float, Field(gt=0, le=5.0)] = 0.5
+    default_max_depth: Annotated[int, Field(ge=0, le=5)] = 2
+    default_request_budget: Annotated[int, Field(ge=1, le=200)] = 25
+    max_raw_evidence_bytes: Annotated[int, Field(ge=1024, le=262_144)] = 32_768
+    max_response_bytes: Annotated[int, Field(ge=10_000, le=10_000_000)] = 2_000_000
+    request_timeout_s: Annotated[float, Field(gt=0, le=60)] = 15.0
+    ai_enrichment_enabled: bool = True
+    ai_timeout_s: Annotated[float, Field(gt=0, le=60)] = 20.0
+
+    # --- Relevance filter & bounded storage retention (lean storage) ---
+    require_relevance: bool = True
+    """Only persist crawled pages carrying a BIP-relevant signal (crypto entities, BIP
+    correlation/watchlist hits, goal keywords, watchlist/label terms). Irrelevant
+    boilerplate/navigation pages are skipped and only counted."""
+    relevance_min_keyword_hits: Annotated[int, Field(ge=1, le=10)] = 2
+    """Distinct goal-keyword hits needed for a page without extracted crypto entities."""
+    max_body_text_chars: Annotated[int, Field(ge=1_000, le=200_000)] = 32_000
+    """Cap on stored extracted text_content per document (raw HTML is never stored)."""
+    max_text_excerpt_chars: Annotated[int, Field(ge=200, le=20_000)] = 1_500
+    """Cap on text_excerpt stored per historical document version."""
+    max_evidence_excerpt_chars: Annotated[int, Field(ge=200, le=32_768)] = 4_000
+    """Cap on the compact (markup-free) evidence excerpt stored per document."""
+    max_links_stored: Annotated[int, Field(ge=0, le=2_000)] = 100
+    """Cap on outbound links stored per document."""
+    max_versions_per_document: Annotated[int, Field(ge=1, le=100)] = 5
+    """Historical versions retained per document; older versions are pruned automatically."""
+    max_failure_logs_per_run: Annotated[int, Field(ge=1, le=1_000)] = 50
+    """Maximum structured failure-log entries stored per crawl run."""
+    max_failure_message_chars: Annotated[int, Field(ge=50, le=5_000)] = 300
+    max_crawl_runs_retained: Annotated[int, Field(ge=1, le=100_000)] = 100
+    """Keep at most this many most-recent crawl runs."""
+    crawl_run_retention_days: Annotated[int, Field(ge=1, le=3_650)] = 30
+    """Crawl runs older than this many days are pruned (never runs still 'running')."""
+    temp_file_retention_days: Annotated[int, Field(ge=1, le=3_650)] = 7
+    """Temporary/cache files older than this in temp/cache dirs are eligible for pruning."""
+
+
+class SourcesSettings(BaseModel):
+    """Keyed REST integrations (``BIP_SOURCES__*``): CoinGecko, Etherscan V2, Dune.
+
+    Keys are secrets (``BIP_PROVIDER_*``, or the Setup page), never settings. The owner creates
+    the accounts; BIP never signs up for or buys anything.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    coingecko_plan: Literal["keyless", "demo", "pro"] = "demo"
+    """``demo`` sends the key (if set) as x-cg-demo-api-key; without a key requests are keyless."""
+    price_currency: Annotated[str, Field(pattern=r"^[a-z]{3,4}$")] = "usd"
+    price_tokens: Annotated[tuple[str, ...], NoDecode] = ()
+    """Tokens to price, as ``<coingecko platform>:<contract address>``. Comma-separated."""
+    etherscan_chain_id: Annotated[int, Field(ge=1, le=10**9)] = 1
+    dune_query_ids: Annotated[tuple[int, ...], NoDecode] = ()
+    """Saved Dune query ids whose latest results are fetched. Comma-separated."""
+    dune_max_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
+    daily_request_cap: Annotated[int, Field(ge=1, le=1_000_000)] = 500
+    """Requests BIP may send to each integration per UTC day (its own count)."""
+    bigquery_per_query_max_bytes: Annotated[int, Field(ge=10 * 1024**2, le=200 * 1024**3)] = (
+        10 * 1024**3
+    )
+    """A BigQuery query whose dry-run estimate exceeds this is refused; also sent to BigQuery as
+    ``maximumBytesBilled`` so it fails the job rather than scan more. Default 10 GiB."""
+    bigquery_monthly_max_bytes: Annotated[int, Field(ge=10 * 1024**2, le=1024**4)] = 512 * 1024**3
+    """Bytes BIP may scan per UTC month (its own count). Default 512 GiB: half the 1 TiB free
+    tier, leaving room for anything else on the same Google project."""
+    bigquery_max_days: Annotated[int, Field(ge=1, le=366)] = 31
+    """Longest date range one templated query may cover."""
+    bigquery_max_rows: Annotated[int, Field(ge=1, le=10_000)] = 1000
+    timeout_s: Annotated[float, Field(gt=0, le=60)] = 20.0
+    max_response_bytes: Annotated[int, Field(ge=10_000, le=20_000_000)] = 5_000_000
+
+    @field_validator("price_tokens", "dune_query_ids", mode="before")
+    @classmethod
+    def _split(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return tuple(part.strip() for part in value.split(",") if part.strip())
+        return value
+
+    @field_validator("price_tokens")
+    @classmethod
+    def _tokens(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) > 200:
+            raise ValueError("at most 200 tokens")
+        for item in value:
+            platform, _, address = item.partition(":")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9\-]{1,40}", platform) or not re.fullmatch(
+                r"[A-Za-z0-9]{20,64}", address
+            ):
+                raise ValueError("each token must be <platform>:<contract address>")
+        return value
 
 
 class AISettings(BaseModel):
@@ -557,6 +856,25 @@ class AISettings(BaseModel):
     max_report_bytes: Annotated[int, Field(ge=1024, le=30 * 1024)] = 30 * 1024
     max_concurrent: Annotated[int, Field(ge=1, le=2)] = 2
     max_model_output_bytes: Annotated[int, Field(ge=1024, le=64 * 1024)] = 16 * 1024
+
+
+
+class HistoricalSettings(BaseModel):
+    """Storage-efficient genesis-to-present streaming, budgets, and TTL buffers (BIP_HISTORICAL__*)."""
+
+    aggregates_budget_bytes: ByteSize = ByteSize(128 * 1024**2)
+    evidence_budget_bytes: ByteSize = ByteSize(512 * 1024**2)
+    raw_buffer_budget_bytes: ByteSize = ByteSize(64 * 1024**2)
+    on_demand_cache_budget_bytes: ByteSize = ByteSize(64 * 1024**2)
+    raw_buffer_ttl_hours: Annotated[int, Field(ge=1, le=720)] = 24
+    on_demand_cache_ttl_hours: Annotated[int, Field(ge=1, le=720)] = 72
+    eth_window_size: Annotated[int, Field(ge=10, le=100_000)] = 1_000
+    sol_window_size: Annotated[int, Field(ge=10, le=1_000_000)] = 10_000
+    stream_blocks_per_run: Annotated[int, Field(ge=1, le=500)] = 20
+    stream_slots_per_run: Annotated[int, Field(ge=1, le=500)] = 20
+    stream_max_rpc_calls: Annotated[int, Field(ge=5, le=1000)] = 80
+    stream_max_bytes_per_run: ByteSize = ByteSize(16 * 1024**2)
+    stream_deadline_s: Annotated[float, Field(gt=0, le=300)] = 60.0
 
 
 class Settings(BaseSettings):
@@ -599,6 +917,7 @@ class Settings(BaseSettings):
     discovery: DiscoverySettings = DiscoverySettings()
     collector: CollectorSettings = CollectorSettings()
     backfill: BackfillSettings = BackfillSettings()
+    historical: HistoricalSettings = HistoricalSettings()
     memory: MemorySettings = MemorySettings()
     solana_collector: SolanaCollectorSettings = SolanaCollectorSettings()
     auth: AuthSettings = AuthSettings()
@@ -606,6 +925,10 @@ class Settings(BaseSettings):
     probe: ProbeSettings = ProbeSettings()
     ml: MLSettings = MLSettings()
     ai: AISettings = AISettings()
+    alerts: AlertSettings = AlertSettings()
+    web: WebSettings = WebSettings()
+    web_intel: WebIntelSettings = WebIntelSettings()
+    sources: SourcesSettings = SourcesSettings()
 
     postgres_dsn: SecretStr | None = None
     """Optional. Not needed for unit tests; no database code exists yet."""
@@ -678,6 +1001,39 @@ def _format_errors(exc: ValidationError) -> str:
     return "invalid configuration:\n" + "\n".join(lines)
 
 
+_TOOL_PREFIXES = ("BIP_PROVIDER_", "BIP_LIVE_", "BIP_E2E_")
+"""Variables read by provider adapters, the opt-in live tools and the frontend e2e harness (which
+passes its environment to the API it starts), not by ``Settings``."""
+_TOOL_NAMES = frozenset({"BIP_NEW_PASSWORD", "BIP_API_URL", "BIP_TELEGRAM_BOT_TOKEN"})
+
+
+def unknown_bip_variables(environ: Mapping[str, str], ai_key_env: str) -> list[str]:
+    """Return the sorted ``BIP_*`` names that no setting or tool reads (likely misspellings).
+
+    A name is known when its top-level segment (before the first ``__``) is a ``Settings``
+    field, it starts with a tool prefix, it is a tool name, or it is the configured AI key
+    variable. ``<NAME>_FILE`` is known when ``<NAME>`` is. Matching is case-insensitive, like
+    pydantic-settings.
+    """
+    unknown: list[str] = []
+    for name in environ:
+        upper = name.upper()
+        if not upper.startswith("BIP_"):
+            continue
+        if upper.endswith("_FILE"):  # <NAME>_FILE secret-file variant (bip.security.secrets)
+            upper = upper.removesuffix("_FILE")
+        top = upper[4:].split("__", 1)[0].lower()
+        if (
+            top in Settings.model_fields
+            or upper.startswith(_TOOL_PREFIXES)
+            or upper in _TOOL_NAMES
+            or upper == ai_key_env.upper()
+        ):
+            continue
+        unknown.append(name)
+    return sorted(unknown)
+
+
 def load_settings(**overrides: Any) -> Settings:
     """Load settings from the environment (plus explicit overrides) or raise a readable error.
 
@@ -687,6 +1043,9 @@ def load_settings(**overrides: Any) -> Settings:
         settings = Settings(**overrides)
     except ValidationError as exc:
         raise ConfigurationError(_format_errors(exc)) from None
+    unknown = unknown_bip_variables(os.environ, settings.ai.api_key_env)
+    if unknown:
+        raise ConfigurationError(f"unknown BIP_ variables (check spelling): {', '.join(unknown)}")
     register_secret(settings.postgres_dsn)
     register_secret(settings.redis_url)
     return settings

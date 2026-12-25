@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
+from bip.contracts.blockchain import is_evm_chain
 from bip.intel.common import J, iso, transfer_evidence, verification_summary
 from bip.intel.dataset import TransferRow, WalletDataset, scale
 
@@ -194,10 +195,10 @@ def build_flows(
             "ERC-721 transfers are counted, not summed: token ids are not amounts.",
             *(
                 [
-                    "Ethereum: plain ETH transfers without logs and internal transfers can be "
+                    "EVM chains: plain native transfers without logs and internal transfers can be "
                     "missing."
                 ]
-                if ds.chain == "ethereum"
+                if is_evm_chain(ds.chain)
                 else []
             ),
             *(

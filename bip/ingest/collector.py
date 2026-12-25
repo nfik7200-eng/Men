@@ -50,6 +50,7 @@ from bip.router.router import (
 from bip.rpc.jsonrpc import RpcError
 from bip.rpc.transport import TransportError
 from bip.security.secrets import redact_text
+from bip.storage.historical_store import RelevanceIndex
 
 log = get_logger("bip.collector")
 
@@ -75,24 +76,98 @@ NOT_COVERED = (
 
 
 class ChainCollector:
-    def __init__(self, router: ProviderRouter, repo: Repository, settings: Settings) -> None:
+    def __init__(
+        self,
+        router: ProviderRouter,
+        repo: Repository,
+        settings: Settings,
+        *,
+        chain: str = 'ethereum',
+    ) -> None:
+        self._chain = chain
+        self._cursor_key = f'collector:{chain}:last_block'
+        self._last_run_key = f'collector:{chain}:last_run'
+        self._gaps_key = f'collector:{chain}:gaps'
+        self._attempts_key = f'collector:{chain}:attempts'
+        self._hash_key = f'collector:{chain}:last_block_hash'
+        self._stream = StreamRef(chain, 'collector')
         self._router = router
         self._repo = repo
         self._store = ObservationStore(repo)
         self._cfg = settings.collector
-        self._feeds = EventFeeds(repo, settings.collector, self._record_gap)
+        self._feeds = EventFeeds(repo, settings.collector, self._record_gap, chain=chain)
         self._checkpoints = CheckpointStore(repo)
 
+    def ingest_single_block(
+        self,
+        header: eth.BlockHeader,
+        txs: list[object],
+        source: Any,
+        *,
+        adapter: EthereumAdapter | None = None,
+    ) -> dict[str, int]:
+        """Parse and selectively persist relevant transactions from one finalized block."""
+        min_wei = self._cfg.min_native_value_eth * 10**18
+        rel_idx = RelevanceIndex.load(self._repo, self._chain)
+        m: dict[str, Any] = {
+            "rejected": 0,
+            "skipped_below_threshold": 0,
+            "receipt_missing": 0,
+            "contract_creations_stored": 0,
+            "large_transfers_stored": 0,
+            "relevant_entity_stored": 0,
+        }
+        wanted = self._wanted(txs, min_wei, m, relevance=rel_idx)
+        stored = 0
+        if adapter is not None:
+            self._scan_block(adapter, header, source, wanted, m)
+            stored = len(wanted) - m["receipt_missing"] - m["rejected"]
+        else:
+            self._store.store_block(
+                chain=self._chain,
+                block_hash=header.hash,
+                block_number=header.number,
+                slot=None,
+                parent_hash=header.parent_hash,
+                block_time=header.timestamp,
+                tx_count=header.tx_count,
+                finality=Finality.FINALIZED.value,
+                provenance_json=eth.to_block_contract(
+                    header, source, Finality.FINALIZED, chain=self._chain
+                ).provenance.model_dump_json(),
+            )
+            for raw, _txh, _creation in wanted:
+                try:
+                    parsed = eth.parse_transaction(
+                        raw,
+                        None,
+                        block_time=header.timestamp,
+                        src=source,
+                        finality=Finality.FINALIZED,
+                        chain=self._chain,
+                    )
+                    if persist_transaction(self._repo, parsed):
+                        stored += 1
+                except Exception:  # noqa: BLE001
+                    continue
+        return {
+            "transactions_seen": len(txs),
+            "stored": max(0, stored),
+            "discarded": max(0, len(txs) - len(wanted)),
+        }
+
     def status(self) -> dict[str, Any]:
-        raw = self._repo.get_meta(LAST_RUN_KEY)
-        cursor = self._repo.get_meta(CURSOR_KEY)
+        raw = self._repo.get_meta(self._last_run_key)
+        cursor = self._repo.get_meta(self._cursor_key)
         return {
             "version": COLLECTOR_VERSION,
-            "chain": "ethereum",
+            "chain": self._chain,
             "last_block_scanned": int(cursor) if cursor else None,
             "last_run": json.loads(raw) if raw else None,
+            "coverage_gaps": json.loads(self._repo.get_meta(self._gaps_key) or "[]"),
             "limits": {
                 "blocks_per_run": self._cfg.blocks_per_run,
+                "max_lag_blocks": self._cfg.max_lag_blocks,
                 "min_native_value_eth": self._cfg.min_native_value_eth,
                 "max_receipts_per_run": self._cfg.max_receipts_per_run,
                 "max_rpc_calls_per_run": self._cfg.max_rpc_calls_per_run,
@@ -109,8 +184,9 @@ class ChainCollector:
         """Scan the next finalized blocks once; always returns a manifest, never raises."""
         cfg = self._cfg
         budget = CallBudget.create(cfg.max_rpc_calls_per_run, cfg.run_deadline_s)
-        adapter = EthereumAdapter(self._router, budget=budget)  # no raw sink: disk constraint
+        adapter = EthereumAdapter(self._router, budget=budget, chain=self._chain)  # no raw sink: disk constraint
         min_wei = cfg.min_native_value_eth * 10**18
+        relevance_idx = RelevanceIndex.load(self._repo, self._chain)
         m: dict[str, Any] = {
             "status": "succeeded",
             "started_at": utcnow().isoformat(),
@@ -149,6 +225,8 @@ class ChainCollector:
             "first_block": None,
             "last_block": None,
             "finalized_head": None,
+            "lag_blocks": None,
+            "gap_recorded": None,
             "message": "",
             "not_covered": list(NOT_COVERED),
         }
@@ -158,11 +236,11 @@ class ChainCollector:
         sources: dict[int, str] = {}
         stop: str | None = None
         error_category: str | None = None
-        if self._checkpoints.is_paused(STREAM, "live"):
+        if self._checkpoints.is_paused(self._stream, "live"):
             m["status"] = "paused"
             m["message"] = "Live collection is paused by an operator; nothing was read."
             return self._finish(m, adapter, budget)
-        self._checkpoints.start_run(STREAM, "live", decoder_version=COLLECTOR_VERSION)
+        self._checkpoints.start_run(self._stream, "live", decoder_version=COLLECTOR_VERSION)
         try:
             fin = adapter.finalized_block()
             if fin is None:
@@ -175,18 +253,36 @@ class ChainCollector:
                 return self._finish(m, adapter, budget)
             finalized = fin[0].number
             m["finalized_head"] = finalized
-            raw_cursor = self._repo.get_meta(CURSOR_KEY)
-            start = (
-                int(raw_cursor) + 1
-                if raw_cursor
-                else max(0, finalized - cfg.initial_lookback_blocks + 1)
-            )
+            raw_cursor = self._repo.get_meta(self._cursor_key)
+            fresh = max(0, finalized - cfg.blocks_per_run + 1)
+            if raw_cursor is None:
+                start = max(0, finalized - cfg.initial_lookback_blocks + 1)
+                last_hash = None
+            elif finalized - int(raw_cursor) > cfg.max_lag_blocks and fresh > int(raw_cursor) + 1:
+                # Too far behind: jump to live head and record the skipped blocks as a coverage gap.
+                start = fresh
+                reason = "lag exceeded max_lag_blocks"
+                self._checkpoints.skip_to(
+                    self._stream, start - 1, decoder_version=COLLECTOR_VERSION, reason=reason
+                )
+                self._record_gap(int(raw_cursor) + 1, start - 1, reason, CoverageStatus.SKIPPED)
+                self._repo.set_meta(self._cursor_key, str(start - 1))
+                self._repo.set_meta(self._hash_key, "")
+                m["gap_recorded"] = {
+                    "from_block": int(raw_cursor) + 1,
+                    "to_block": start - 1,
+                    "reason": reason,
+                }
+                last_hash = None
+            else:
+                start = int(raw_cursor) + 1
+                last_hash = self._repo.get_meta(self._hash_key)
             end = min(finalized, start + cfg.blocks_per_run - 1)
             if start > end:
+                m["lag_blocks"] = finalized - int(raw_cursor or end)
                 m["message"] = "Up to date with the finalized head."
                 return self._finish(m, adapter, budget)
-            attempts: dict[str, int] = json.loads(self._repo.get_meta(ATTEMPTS_KEY) or "{}")
-            last_hash = self._repo.get_meta(HASH_KEY) if raw_cursor else None
+            attempts: dict[str, int] = json.loads(self._repo.get_meta(self._attempts_key) or "{}")
             limit = cfg.max_rpc_calls_per_run - cfg.feed_call_reserve
             for number in range(start, end + 1):
                 if budget.calls >= limit:
@@ -200,7 +296,7 @@ class ChainCollector:
                         break
                     header, txs, src = pair
                     sources[number] = src.provider_id
-                    wanted = self._wanted(txs, min_wei, m)
+                    wanted = self._wanted(txs, min_wei, m, relevance=relevance_idx)
                     room = min(cfg.max_receipts_per_run - receipts, limit - budget.calls)
                     if len(wanted) > room and (headers or receipts):
                         stop = (
@@ -222,7 +318,7 @@ class ChainCollector:
                 except (RpcError, ParseError) as exc:
                     n = attempts.get(str(number), 0) + 1
                     attempts[str(number)] = n
-                    self._repo.set_meta(ATTEMPTS_KEY, json.dumps(attempts))
+                    self._repo.set_meta(self._attempts_key, json.dumps(attempts))
                     if n < cfg.max_block_attempts:
                         stop = (
                             f"Block {number} failed ({type(exc).__name__}); retried next run "
@@ -236,7 +332,7 @@ class ChainCollector:
                     m["blocks_given_up"] += 1
                     given_up.append(number)
                     attempts.pop(str(number), None)
-                    self._repo.set_meta(ATTEMPTS_KEY, json.dumps(attempts))
+                    self._repo.set_meta(self._attempts_key, json.dumps(attempts))
                     headers.pop(number, None)
                     continue
                 attempts.pop(str(number), None)
@@ -297,12 +393,15 @@ class ChainCollector:
     def _finish(
         self, m: dict[str, Any], adapter: EthereumAdapter, budget: CallBudget
     ) -> dict[str, Any]:
+        cur_after = self._repo.get_meta(self._cursor_key)
+        if m.get("finalized_head") is not None and cur_after is not None:
+            m["lag_blocks"] = max(0, int(m["finalized_head"]) - int(cur_after))
         m["rpc_calls"] = budget.calls
         m["providers"] = sorted(adapter.providers_used)
         m["finished_at"] = utcnow().isoformat()
-        self._repo.set_meta(LAST_RUN_KEY, json.dumps(m))
+        self._repo.set_meta(self._last_run_key, json.dumps(m))
         try:
-            self._checkpoints.finish_run(STREAM, "live", head_seen=m.get("finalized_head"))
+            self._checkpoints.finish_run(self._stream, "live", head_seen=m.get("finalized_head"))
         except DatabaseError:
             log.warning("could not finish the collector checkpoint run")
         return m
@@ -315,7 +414,7 @@ class ChainCollector:
         """Record a failed or blocked run on the live checkpoint; the cursor is not touched."""
         try:
             self._checkpoints.mark(
-                STREAM,
+                self._stream,
                 "live",
                 status,
                 decoder_version=COLLECTOR_VERSION,
@@ -337,13 +436,13 @@ class ChainCollector:
         make it look covered. ``failed`` means given up after repeated reads; ``incomplete``
         means read but not everything was stored (a cap or an oversized response)."""
         self._checkpoints.record_range(
-            STREAM, first, last, status, decoder_version=COLLECTOR_VERSION, reason=reason
+            self._stream, first, last, status, decoder_version=COLLECTOR_VERSION, reason=reason
         )
-        gaps: list[Any] = json.loads(self._repo.get_meta(GAPS_KEY) or "[]")
+        gaps: list[Any] = json.loads(self._repo.get_meta(self._gaps_key) or "[]")
         gaps.append(
             {"from_block": first, "to_block": last, "reason": reason, "at": utcnow().isoformat()}
         )
-        self._repo.set_meta(GAPS_KEY, json.dumps(gaps[-MAX_GAPS_KEPT:]))
+        self._repo.set_meta(self._gaps_key, json.dumps(gaps[-MAX_GAPS_KEPT:]))
 
     def _advance(
         self,
@@ -371,7 +470,7 @@ class ChainCollector:
         with self._repo.transaction() as conn:
             for number in sorted(headers):
                 self._checkpoints.record_range(
-                    STREAM,
+                    self._stream,
                     number,
                     number,
                     CoverageStatus.PROCESSED,
@@ -380,7 +479,7 @@ class ChainCollector:
                     conn=conn,
                 )
             self._checkpoints.commit_batch(
-                STREAM,
+                self._stream,
                 "live",
                 from_pos=min([*headers, *given_up]),
                 to_pos=new_cursor,
@@ -389,9 +488,9 @@ class ChainCollector:
                 providers=adapter.providers_used,
                 conn=conn,
             )
-        self._repo.set_meta(CURSOR_KEY, str(new_cursor))
+        self._repo.set_meta(self._cursor_key, str(new_cursor))
         if headers:
-            self._repo.set_meta(HASH_KEY, headers[max(headers)].hash)
+            self._repo.set_meta(self._hash_key, headers[max(headers)].hash)
 
     def _advance_after_failure(
         self,
@@ -412,7 +511,7 @@ class ChainCollector:
 
     def wanted(self, txs: list[object], m: dict[str, Any]) -> list[tuple[object, str, bool]]:
         """Public for the backfill: the transactions of a block worth a receipt."""
-        return self._wanted(txs, int(self._cfg.min_native_value_eth * 10**18), m)
+        return self._wanted(txs, int(self._cfg.min_native_value_eth * 10**18), m, relevance=RelevanceIndex.load(self._repo, self._chain))
 
     def scan_block(
         self,
@@ -427,9 +526,14 @@ class ChainCollector:
         return self._scan_block(adapter, header, src, wanted, m)
 
     def _wanted(
-        self, txs: list[object], min_wei: int, m: dict[str, Any]
+        self,
+        txs: list[object],
+        min_wei: int,
+        m: dict[str, Any],
+        *,
+        relevance: RelevanceIndex | None = None,
     ) -> list[tuple[object, str, bool]]:
-        """Transactions worth a receipt: creations and transfers of at least the threshold."""
+        """Transactions worth a receipt: watched/relevant entities, creations, or >= threshold."""
         out: list[tuple[object, str, bool]] = []
         for raw in txs:
             try:
@@ -440,9 +544,16 @@ class ChainCollector:
             except ParseError:
                 m["rejected"] += 1
                 continue
-            if not creation and value < min_wei:
+            rel_reason = (
+                relevance.match_reason([t.get("from"), t.get("to")])
+                if relevance is not None
+                else None
+            )
+            if rel_reason is None and not creation and value < min_wei:
                 m["skipped_below_threshold"] += 1
                 continue
+            if rel_reason is not None and not creation and value < min_wei:
+                m["relevant_entity_stored"] = int(m.get("relevant_entity_stored", 0)) + 1
             out.append((raw, txh, creation))
         return out
 
@@ -460,7 +571,7 @@ class ChainCollector:
         manifest and recorded as a gap for the block.
         """
         self._store.store_block(
-            chain="ethereum",
+            chain=self._chain,
             block_hash=header.hash,
             block_number=header.number,
             slot=None,
@@ -469,7 +580,7 @@ class ChainCollector:
             tx_count=header.tx_count,
             finality=Finality.FINALIZED.value,
             provenance_json=eth.to_block_contract(
-                header, src, Finality.FINALIZED
+                header, src, Finality.FINALIZED, chain=self._chain
             ).provenance.model_dump_json(),
         )
         lost = 0
@@ -486,6 +597,7 @@ class ChainCollector:
                     block_time=header.timestamp,
                     src=rsrc,
                     finality=Finality.FINALIZED,
+                    chain=self._chain,
                 )
             except ParseError:
                 m["rejected"] += 1

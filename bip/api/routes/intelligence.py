@@ -21,6 +21,7 @@ from bip.api.deps import AppContext, Context, WritableContext
 from bip.api.errors import error_response
 from bip.api.routes.chains import _require_chain  # pyright: ignore[reportPrivateUsage]
 from bip.api.schemas import Body
+from bip.contracts.blockchain import is_evm_chain
 from bip.contracts.provenance import Provenance
 from bip.db import schema
 from bip.db.errors import InvalidRecordError, RecordNotFoundError
@@ -496,7 +497,7 @@ TxIdP = Annotated[str, Path(min_length=10, max_length=100, pattern=r"^[0-9A-Za-z
 
 
 def _tx_id(chain: str, tx_id: str) -> str:
-    return tx_id.lower() if chain == "ethereum" else tx_id
+    return tx_id.lower() if is_evm_chain(chain) else tx_id
 
 
 @router.get("/verification/{chain}/{transaction_id}")

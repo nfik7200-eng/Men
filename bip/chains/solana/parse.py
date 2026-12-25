@@ -42,7 +42,7 @@ from bip.contracts.transfers import TokenStandard, TokenTransfer
 CHAIN = "solana"
 SYSTEM_PROGRAM = "11111111111111111111111111111111"
 TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"  # noqa: S105 - program id
-TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PQnBqCXEpPxuEb"  # noqa: S105 - program id
+TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"  # noqa: S105 - program id
 _TOKEN_PROGRAMS = {
     TOKEN_PROGRAM: TokenStandard.SPL_TOKEN,
     TOKEN_2022_PROGRAM: TokenStandard.SPL_TOKEN_2022,

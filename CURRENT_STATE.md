@@ -1,8 +1,136 @@
 # Current State
 
-_Last updated: 2026-11-21 (state documents restored after a faulty rebase merge was repaired by forward commits; see the repair note below)_
+_Last updated: 2026-12-02 (frontend pages reorganized); earlier 2026-12-01 (first VPS run and live provider responses; earlier 2026-11-23: setup from the web app; earlier: lake storage layer Part A; earlier: Telegram alert delivery, off by default; earlier the same day: hardening fixes; before that: free provider expansion and the rebase repair below)_
 
 ## Phase
+
+**Frontend pages reorganized, 2026-12-02.**
+- **Providers page.** Replaced a single HTML table with two components:
+  - A stacked bar chart showing provider state distribution (healthy/degraded/unavailable/untested/disabled).
+  - A DataTable with sortable columns (provider, chain, status, configuration, last success, actions), allowing users to find providers by the column that matters.
+  - Extracted provider health checks and details into a collapsible actions panel per row.
+- **Chains page.** Regrouped connection and status info into two definition lists: "Network and head" (family, network, head hash) and "Connection" (status pill, provider used, observed time, retrieval time, usable providers, stored count).
+- **Tests.** Updated 5 test files (App, Chains, Providers) to query by role and table name instead of text content. Added tests for state chart ordering and registry sorting. All 363 frontend tests pass.
+- **Code quality.** Removed inline boolean helpers; now using semantic Pill components. Refactored ProviderRow into ProviderActions for better composition.
+
+
+**First VPS run, 2026-12-01.** BIP runs on the VPS (API loopback :8000, HTTPS frontend :8443, sign-in required). First real provider answers: publicnode-eth and solana-public pass live smoke; Ethereum block collection and Solana wallet ingestion stored real data. **Ethereum wallet ingestion does not work keyless**: PublicNode refuses address-less `eth_getLogs` beyond one block, so runs end `partial` with nothing stored until a credentialed Ethereum provider is configured. solana-public rate-limits block collection (HTTP 429 after 6 slots). Details in `IMPLEMENTATION_LOG.md`.
+
+**First real model, 2026-12-01.** 150 verified account-type labels (75 Ethereum wallets, from `eth_getCode` at block 26534904) and `wallet-classifier-ethereum 1.0.0` (status `trained`, data_kind `real`, uncalibrated, low-confidence predictions only; test sample tiny). No Solana model. publicnode-eth now returns HTTP 403 for `eth_getLogs` from the VPS.
+
+**Keyed REST integrations, 2026-11-23 (ADR-059, Proposed; migration v25).** Owner instruction: build every subscription-based integration; the owner subscribes and enters keys.
+- **Built.** A guarded `SourceClient` (registry integration and host allow-list, daily cap, hardened transport, usage counting, redaction) with three integrations:
+  - CoinGecko prices (keyless, demo or pro);
+  - Etherscan V2 contract metadata and normal or internal transactions;
+  - Dune saved-query results (paid).
+- **Interfaces.** `/sources*` routes (admin for anything that contacts a provider), the `price_refresh` and `dune_refresh` jobs, Setup entries, Setup "Check connection" for integrations, and a Data sources page.
+- **Tests.** `tests/sources/test_sources.py` (15). Five mutation checks: four were caught at once. The fifth (accepting an invalid price) survived until a NaN case was added. Plus `frontend/src/pages/sources.test.tsx` (3).
+- **BigQuery public Ethereum dataset** (2026-12-01, ADR-060 Proposed): fixed templates (token transfers, transactions per address, ≤31 days), dry-run gated with a per-query cap, a monthly byte budget kept in the database (schema v26) and `maximumBytesBilled`. Fake-transport tests only; it waits for the owner's Google Cloud service-account key.
+- **Not built yet.** Bitquery, Moralis, Birdeye, Solscan, DefiLlama, GitHub, The Graph, Blockscout, Chainbase and Routescan; and Chainstack, dRPC, GetBlock and InfStones as RPC providers. No live call was made to any integration.
+
+**Lake export, 2026-11-23 (ADR-055 addendum).**
+- **What.** `bip/storage/lake/export.py` copies stored transactions and transfers into Silver Parquet partitions (`silver/chain=/dataset=/date=`) in bounded batches past an id cursor. The cursor moves only after commit, so a replay is idempotent.
+- **How it runs.** The `lake_export` job (off by default; Setup switch, local only), `POST /system/lake/export` (admin), and `GET /system/lake` (tables, rows, bytes per row, integrity). The System page has a "Parquet lake" panel.
+- **Tests.** `tests/storage/test_lake_export.py` (6; seen failing first); two mutation checks (cursor never saved, no batch bound) were caught; plus a Vitest case on the System page.
+- **Limits.** Rows are exported as stored (later finality or orphan changes are not re-exported). Ingestion still writes SQLite first; there is no Bronze raw-payload lake.
+
+**Web feeds, 2026-11-23 (ADR-058, Proposed; roadmap Stage 14, part; migration v24).**
+- **What.** The owner lists https RSS or Atom feeds and a User-Agent contact on the Setup page. The `web_feeds` job (off by default; contacts external sites) or the admin "Fetch now" fetches them through the acquisition `Fetcher` (robots.txt, per-domain rate, conditional GET kept in `web_feed_state`) over the new `HttpsTransport.get` (https only, pinned public addresses, no redirects, size and time caps).
+- **Storage and UI.** New items are stored once in `web_feed_items`, with request id and document hash, as `verified_observation` of the publication (content not verified). The Web feeds page (`/web`) shows them.
+- **Tests.** `tests/web/test_feeds.py` (13). Six mutation checks: four were caught at once. Two survived because `validate_url` already refuses `http`; a `wss://` case (which `validate_url` allows) now makes both explicit checks matter. Plus `frontend/src/pages/webfeeds.test.tsx`.
+- **Not wired.** The Nitter (X/Twitter) adapter (terms of service), the exchange klines and the BigQuery sandbox adapters. No live feed was fetched.
+
+**Lake storage layer Part B, 2026-11-23 (ADR-055).** pyarrow 26.0.1 and duckdb 2.0.1 are installed as the default `lake` dependency group (owner-approved 2026-11-22; `uv sync --no-group lake` omits them, and nothing imports them at startup).
+- **Code.**
+  - `bip/storage/lake/parquet.py` (zstd, deterministic, schema fingerprint in the file).
+  - `bip/storage/lake/reader.py`: DuckDB over committed files only. SQL cannot touch the filesystem; memory and threads are capped.
+  - `bip/storage/lake/runtime.py`: availability check.
+  - `bip/storage/lake/datasets.py`: Silver `transactions` and `transfers` schemas, and the bytes-per-row probe.
+  - `python -m bip.tools.lake measure`.
+- **Tests.** 15 in `tests/storage/test_lake_parquet.py` and `test_lake_measure.py`. Four mutation checks on the reader and codec (SQL file access, size check, schema check, reading uncommitted or superseded files) were each caught.
+- **Not done.** No real-data bytes-per-row figure: `measure` on this machine's database reports 0 rows. Ingestion does not write the lake yet (Stage 6).
+
+**First administrator from the sign-in page, 2026-11-23 (ADR-057, Proposed).**
+- **How.** With sign-in required and no users, the API writes a one-time code to `<data_root>/config/first-admin-code` (0600; the path is logged, the code never is). The sign-in page then shows "Create administrator", and `POST /auth/bootstrap` (public, rate-limited, audited) creates the admin and signs them in.
+- **Guards.** The code works once and is replaced after five wrong tries. The route closes once any user exists, including one created on the server while the API runs.
+- **Tests.** `tests/security/test_bootstrap.py` (9; the first 8 were seen failing first) and a Vitest case in `src/auth/auth.test.tsx`. Four mutation checks: three were caught at once. The fourth (dropping the `has_users` re-check) survived until `test_a_user_created_on_the_server_meanwhile_closes_the_route` was added.
+- Checks: backend 1368 passed (plus 19/19 targeted after the continuous-training route); ruff, ruff format and pyright clean; frontend Vitest 307/307 twice in a row, tsc and ESLint clean. The two recurring frontend flakes (`runpage` rerun race, `App` navigation timeout) are fixed.
+
+**Setup from the web app, 2026-11-23 (ADR-056, Proposed).** Owner goal: finish the backend and frontend so the owner can configure everything from the UI, supplying their own keys. Plan: `docs/superpowers/plans/2026-11-23-setup-from-ui.md`.
+- **Setup page** (`/setup`, admin), sections:
+  - provider credentials, with "Get a key", terms links and "Check connection";
+  - Telegram token and chat id, with a test message;
+  - AI provider, URL, model and key;
+  - background-job switches, with quota-spending jobs marked;
+  - data origin and the ERC-20 and SPL allowlists.
+  - A restart banner lists pending changes and can restart the API in place.
+- **Backend.**
+  - `bip/config/store.py`: a write-only `0600` store under `<data_root>/config/`, `LayeredEnviron` (the environment always wins) and `load_effective_settings`.
+  - `bip/config/setup_catalog.py`: the allowlisted settings.
+  - `bip/api/routes/setup.py`: the `/setup*` routes, admin-only including reads.
+  - `bip/api/lifecycle.py` plus the `python -m bip.api` server loop: restart in place.
+- **When changes apply.** Provider keys apply immediately. Settings, the Telegram token and the AI key apply after a restart. Invalid saved settings found at start are skipped and reported, never fatal.
+- **Fixed on the way:** the Settings page said authentication was "Not implemented"; it now shows the real sign-in mode.
+- **Not done:** no live provider, Telegram or AI call was made. Keys and accounts are the owner's to create. Database backups do not include the key files.
+- Checks: backend 1359 passed; ruff, ruff format and pyright clean; frontend Vitest 302/302, tsc and ESLint clean.
+
+**Solana discovery and memory context (M6, narrowed), 2026-11-22.** Everything uses data the Solana collector already stores; no new collection.
+- **`solana_new_entities` v2.**
+  - Programs carry their deploy payer and the number of programs that payer paid for in the 30-day baseline window, as Ethereum counts deployers; a repeat payer scores higher.
+  - Pools list the mints never seen in an earlier stored pool (0.6 against 0.25, as for Ethereum pools) and the mints initialised earlier in stored data (+0.1, with the mint's signature as extra evidence).
+- **Memory.**
+  - Solana programs get a `deployed_by` fact (basis: payer of the deploy instruction).
+  - Pools get a `pool` fact linking both mints as tokens.
+  - Payers get `role:deployer` with `programs_deployed`.
+- **Tests.** `tests/discovery/test_solana_detectors.py` (8) and `tests/api/test_memory_solana.py` (2), seen failing first. Mutation checks: removing the baseline lower bound, the "earlier slot" rule for mint links, or the unseen-mint check each made a test fail. The first slot rule survived one mutation, and a missing test case was added for it.
+- **Not built:** Solana holder concentration (owners of SPL token accounts are not resolved, so pool vaults would look like top holders) and Solana reserve changes (no reserve data is stored).
+
+**Strategy outputs made honest, 2026-11-22.** The strategy heuristics returned claims nobody had checked. They are now fixed, with tests (`tests/stage5/test_strategy_honesty.py`, 10 tests seen failing first; `frontend/src/pages/strategies.test.tsx`, 3 tests):
+- **Dev tracker.**
+  - `upgrade_authority_held` was always `true` (the page showed "Upgrade Authority Held" for every deployer) and `github_linked` was always `false`. Both are now `null` and listed in `not_checked`.
+  - `funder` was the sender of the wallet's first transaction, usually the wallet itself. It is now the sender of the earliest inbound native transfer, labelled a hypothesis, or `null`.
+- **Copy trader.** It returned `recommendation: "moderate_copy"` from a transaction count alone (against ADR-024). This is replaced by `lead` (`no_activity`, `low_activity` or `research_lead`), with a limitation stating that no win rate or profit is measured.
+- **Deployments.** Any transaction without a recipient counted as a contract deployment, which made every Solana transaction a "deployment" and every Solana wallet a 0.9 "dev". Only recorded `created_contract` rows now count. EVM creations with no recorded contract are reported as `unconfirmed_creations`.
+- **Classifier crash.** The `unknown` classification lacked `metrics`, which the page reads unconditionally (a crash for any wallet with too little stored history).
+- **Meme momentum.** `early_entries` (the first five transfers in dataset order) is renamed `first_transfers` and sorted by time.
+- **Labels.** Every strategy output now carries `evidence_class: "hypothesis"` and `limitations`. The page shows both on each panel.
+- The response fields `recommendation` and `early_entries` were removed, and the frontend types and page were updated to match.
+
+**As-of leak tests, 2026-11-22.** `tests/discovery/test_as_of_bounds.py` covers the five remaining correctness upper bounds of as-of discovery: large transfers, new pools, the reserve series, Solana discoveries and common funding. Each test failed when its `<= ctx.now` bound was deleted. The reserve pool-selection bound is a selection bound only (its rows are re-read under the series bound), so no output test can catch it; this is documented in the test. Test code only; no behaviour change.
+
+**Lake storage layer, roadmap Stage 5 Part A, 2026-11-22 (ADR-055, Proposed).** Plan: `docs/superpowers/plans/2026-11-22-lake-storage.md`.
+- **Built (standard library only):** `bip/storage/lake/`.
+  - `schema.py`: versioned `TableSchema` with a fingerprint and strict row validation. Missing values are `NULL`, with no coercion.
+  - `partition.py`: the `<layer>/chain=/dataset=/k=v` layout.
+  - `manifest.py`: per-line checksums; torn lines are ignored and reported.
+  - `writer.py`: validate, then disk guard, then encode to temp and fsync, then content-address, then place without overwrite under `flock`, then the manifest line as the commit point.
+  - `integrity.py`: verify and bytes-per-row stats.
+  - `compaction.py`: supersedes; inputs are kept.
+  - `python -m bip.tools.lake verify|stats`: read-only.
+- **Crash safety** is tested with real process death (`os._exit` at `encoded`, `placed` and `committed`). Nothing is committed before the manifest line, and a re-run adopts the leftover. Three mutation checks were each caught by a test.
+- **Part B** was completed on 2026-11-23 (see above).
+- Checks: backend `1306 passed in 719.13s` (1243 before plus 63 new); `ruff check .`, `ruff format --check .` (324 files) and `pyright` (0 errors) clean. No frontend change.
+
+**Telegram alert delivery, 2026-11-22 (ADR-054, Proposed).** Owner decision: the Stage 12 alert channel is a Telegram bot.
+- **Outbox.** Migration v23 adds `alert_deliveries`. When Telegram is enabled, discovery writes one `pending` row per new alert, in the alert's transaction and with no network call.
+- **Sending.** The `alert_delivery` job (every minute) runs `AlertDispatcher` (`bip/discovery/delivery.py`). It sends through `TelegramChannel` (`bip/discovery/telegram.py`) over the hardened `HttpsTransport`. Delivery is at-least-once, with bounded retries and backoff (honouring `retry_after`). Only `ok: true` counts as delivered.
+- **Off by default.** `BIP_ALERTS__TELEGRAM_ENABLED=false`. The token comes only from `BIP_TELEGRAM_BOT_TOKEN` (or `_FILE`) and is never stored, logged or returned. `POST /alerts/channels/telegram/test` sends one test message. `GET /alerts/channels` lists Telegram as unavailable until it is configured.
+- **Not done.** No bot exists and nothing was sent live. The owner creates the bot and sets the variables (`docs/OPERATIONS.md`). Telegram facts (4096 characters, about 1 message per second per chat) were read from core.telegram.org on 2026-11-22 (`docs/PROVIDER_REGISTRY.md`).
+- **Roadmap.** The roadmap progress table was corrected: UI milestones B (partial) to E are recorded as built.
+- Checks: backend 1243 passed (after the review fix); ruff check, ruff format and pyright clean; frontend ESLint and tsc clean, Alerts page Vitest 12/12 (no frontend change needed).
+
+**Hardening fixes, 2026-11-22.**
+- `bip/core/keccak.py` is a stdlib Keccak-256, tested against `hashlib.sha3_256`. `evm_address` rejects mixed-case input with a wrong EIP-55 checksum; storage stays lower-case.
+- `load_settings` refuses unknown top-level `BIP_*` variables, naming them and never their values (ADR-053, Proposed).
+- The `Strategies` page no longer types its error state as `any` (the ESLint failure in CI).
+- Checks: backend 1183 passed; ruff and pyright clean; frontend ESLint and tsc clean. Vitest: 293/295 in the full run. The 2 failures (`App.test.tsx` navigation timeout, `runpage.test.tsx` rerun) pass when run alone (24/24), so they look like timing flakes in this slow sandbox. CI's last three runs (before these commits) failed on Pyright and ESLint; both are fixed locally.
+
+**Free provider expansion, 2026-11-21 (branch `providers-expansion`, not merged, not pushed).**
+- **Registry.** Nine entries added to `bip/providers/registry.toml`: RPC with an adapter `validationcloud-eth`, `validationcloud-sol`, `ankr-sol`, `dwellir-eth`, `blockpi-eth`, `nodereal-eth`; catalogue only `infstones-eth`, `chainbase`, `routescan`. `dwellir-sol` and `infura-sol` were not added (no Solana offering found / Infura Solana limited to select customers). All facts are `search_derived`, checked 2026-11-21.
+- **Nothing is configured or probed.** No account or key exists; every new provider reports "requires configuration". No live request was made, so no new provider capability is verified.
+- **Owner steps** are in `docs/PROVIDER_ONBOARDING.md` (accounts and keys are created by the owner personally; verify afterwards with the budgeted `BIP_LIVE_RPC=1 uv run --env-file .env python -m bip.tools.probe`; `make probe` does not load `.env`). ADR-052 (Proposed) records that Dune and Bitquery get no adapter until a paid plan or trial is approved.
+- **Tests:** `tests/stage2/test_free_provider_expansion.py` checks the entries and `.env.example` placeholder hosts offline.
+
 **Repair of the rebase merge, 2026-11-21: backend and frontend restored and verified; state documents rebuilt in this commit.**
 - **What went wrong.** A rebase of the local Detective work onto upstream `9765710` committed conflict markers (`b0c3f32`), overwrote this file and `IMPLEMENTATION_LOG.md` (`434ded3`), and dropped backend code (`b1d7fc3`). Measured at `b1d7fc3`: pytest 20 failed / 1033 passed, pyright 325 errors, ruff 15 errors, tsc 33 errors.
 - **What was done (forward commits, no history rewrite).** `7a666b7` restored the backend: union of the investigations routes (research-links plus the cases workbench) and the `curation_feedback` table; the local migrations 6 and 7 were renumbered to 20 and 21 because upstream already uses 6 and 7, so `SCHEMA_VERSION` was 21 at that commit (22 since the final review fix wave, which added repair migration 22; see ADR-051). `f4b2d6b` disposed an in-memory sqlite engine in `tests/investigations/test_models.py` that caused intermittent failures under `filterwarnings=error`. `5700e75` documented the curation and strategies routes in `docs/API_REFERENCE.md` (186 routes in 17 groups). `364108a` united the frontend (local `EvidenceClass` renamed `ExplorerEvidenceClass`, nav entries in `components/shell.tsx`, local `ConnectionBadge` superseded by upstream's `HealthProvider`). This commit restores the log, this file and the roadmap table.
@@ -49,12 +177,8 @@ _Last updated: 2026-11-21 (state documents restored after a faulty rebase merge 
   - **H3:** a bounded, manual as-of discovery mode (`POST /discovery/run` with `as_of`) lets backfilled history produce candidates. Every detector query has an upper time bound, current-state detectors are skipped, and no alerts are raised.
 - **Codespaces:** `.devcontainer/` installs dependencies only. `.devcontainer/start-preview.sh` starts the SYNTHETIC preview (API on 8000 behind the Vite proxy on 5173, sign-in required). The preview tool also allows the codespace's own forwarded origin, which was verified with simulated Codespaces variables. **Not yet run in a real Codespace or on a phone.**
 - **Open (not in the approved scope):**
-  - M1: no Origin/Host check when auth is disabled;
-  - M2: frozen aggregate counts in memory;
-  - M3: reorgs reach tx-less memory facts late;
-  - M4: two heavy routes are unlocked;
-  - M5: re-proposed labels overwrite rejection records;
-  - M6: Solana has fewer detectors and memory sources.
+  - M1–M5 were fixed on 2026-11-14 (M1 ADR-048, `tests/security/test_http.py` local-mode/allowed-hosts/foreign-origin tests; M2, M3 and M5 in `IMPLEMENTATION_LOG.md` 2026-11-14; M4 via `discovery_lock` in `bip/api/routes/discovery.py` and `entities.py`). Rechecked 2026-11-22.
+  - M6: Solana has fewer detectors and memory sources. Narrowed 2026-11-22: `solana_new_entities` v2 adds the program payer, repeat-payer counts and pool-mint context, and memory records Solana `deployed_by`, `pool` and `role:deployer` facts. Still missing: Solana reserve changes and holder concentration (data not stored; see `docs/SIGNALS.md`).
 - **Live verification:** never done; all chain behaviour is tested against local fakes only.
 - **Tests:** 953 backend tests, ruff and pyright clean; the e2e fixture passes 9/9.
 
@@ -106,6 +230,7 @@ Earlier in this phase:
 Previous phase:
 **Stage 5: ML wallet classification and AI research**, on top of Stage 4. Built and verified offline.
 - **No real ML model is trained.** No real, provenance-backed labelled wallets exist, so training on stored labels honestly returns `insufficient_data`. Classification uses the deterministic `bip-rules` baseline, plus an `experimental_synthetic` model only where someone explicitly trained the labelled synthetic demo set (this is enabled only on the fixture backend).
+- **Controlled continuous retraining** (`bip/ml/continuous.py`, job `ml_continuous_training`, off unless `BIP_ML__CONTINUOUS_TRAINING_ENABLED`). A challenger is fitted without registering and replaces the served model only if its macro PR-AUC is not lower and its Brier is within `promotion_brier_tolerance` of the champion re-scored on the challenger's test split (no champion or a changed feature version promotes). A rejected challenger is never inserted in `ml_models`. Decisions live in `app_metadata` under `ml:continuous:<kind>:<chain>:`. Local data only. Tests: `tests/stage5/test_continuous_training.py`. Exposed read-only since 2026-11-23: `GET /ml/continuous` (switch, gate, last decision per model kind and chain; `tests/api/test_continuous_api.py`) and a "Continuous retraining" panel on the Models page; switched on from Setup.
 - **No LLM is configured** (`BIP_AI__PROVIDER=none`). Investigations produce deterministic reports with that limitation stated. LLM synthesis is tested with a deterministic fake provider only.
 
 Earlier phase:
@@ -197,11 +322,11 @@ Statuses:
 | ML feature drift monitor | Implemented and tested on simulated data. Needs real model and feature history to mean anything | `tests/stage5/test_drift.py` |
 | Real-data intelligence output | **None yet**: every analysed record so far is an offline fixture (labelled "Demo data") | — |
 | AI research, historical crawler, live followers, Parquet lake | Planned | — |
-| Strategies (classifier, copy-trader, meme-momentum, dev-tracker) and `/strategies` page | Implemented on fixtures; heuristic; shallow tests (one unit test, one API test); no real-data output | `tests/stage5/test_advanced_strategies.py`, `tests/stage5/test_strategy_api.py` |
+| Strategies (classifier, copy-trader, meme-momentum, dev-tracker) and `/strategies` page | Implemented on fixtures; heuristic, every output labelled a hypothesis with limitations; unchecked facts reported as not checked (2026-11-22); no real-data output and no calibration | `tests/stage5/test_strategy_honesty.py`, `tests/stage5/test_advanced_strategies.py`, `tests/stage5/test_strategy_api.py`, `frontend/src/pages/strategies.test.tsx` |
 | Temporal graph explorer | Implemented and tested offline | `tests/intel/test_graph_explorer.py`, `tests/stage3/test_graph_explorer_api.py`, `frontend/src/pages/explorer.test.tsx` |
 | Analyst curation of classification labels (`curation_feedback`, `/curation`) | Implemented and tested offline; separate from the Stage 4 signal review lifecycle | `tests/api/test_curation_api.py`, `frontend/src/pages/curation.test.tsx` |
 | Investigations workbench (cases, evidence, hypotheses, leads, templates; migration 20; curation feedback is 21; repair migration 22) | Implemented and tested; restored by the 2026-11-21 repair | `tests/investigations/`, `tests/api/` |
-| Free multi-source acquisition fetcher (`bip/acquisition/`) | Implemented and tested offline; **not wired into any application code** | `tests/acquisition/test_acquisition.py` |
+| Free multi-source acquisition fetcher (`bip/acquisition/`) | Fetcher and RSS/Atom parsing wired into web feeds (2026-11-23, ADR-058) over the hardened transport; the Nitter, exchange and BigQuery adapters are still unwired | `tests/acquisition/test_acquisition.py`, `tests/web/test_feeds.py` |
 
 ## BLOCKED register (goal items not built, and why)
 
@@ -247,7 +372,7 @@ Untouched by BIP. No installs, downloads or deletions have been made. The defaul
 3. Free accounts: Alchemy, Infura, Chainstack, Helius, Etherscan, GitHub PAT, Google Cloud BigQuery sandbox.
 4. Where Postgres (and later Redis) run, and with what resource limits.
 5. Initial scopes: contracts, programs, tokens and wallets to watch first.
-6. Alert channel (Stage 12).
+6. ~~Alert channel (Stage 12).~~ Decided 2026-11-22: Telegram (ADR-054). Owner steps: create the bot and set the variables (`docs/OPERATIONS.md`).
 7. Web-fetcher User-Agent contact string.
 8. Remote LLM providers allowed, or local Ollama only.
 9. UI: self-hosted IBM Plex fonts or system fonts (default); confirm transaction-hash search stays out of scope (`docs/FRONTEND_ARCHITECTURE.md` §12). Note: `/search` now matches stored transaction ids; confirm that is wanted.
@@ -275,8 +400,8 @@ The registry lists nine more free or free-trial providers (chainstack, drpc, get
 - The disk guard measures the data directory on every write request. That is acceptable at prototype scale, but it should be cached once the lake grows.
 - The frontend CSP is a `<meta>` tag. Vite's dev server sends no security headers; production static hosting must add them.
 - `npm audit`: one moderate advisory (minimatch ReDoS) inside ESLint's dependency tree. It affects development tooling only, not the shipped bundle. The only "fix" downgrades ESLint to v4, so it was not applied.
-- Unknown `BIP_*` environment variables are ignored, so a misspelled setting falls back to its default.
-- EIP-55 checksums are not verified (no Keccak in stdlib); EVM addresses are lower-cased.
+- Unknown top-level `BIP_*` variables are refused at startup (ADR-053). A new tool variable must be added to the allowlist in `bip/config/settings.py`.
+- EIP-55 checksums are verified on mixed-case input. Single-case input carries no checksum and is accepted. EVM addresses are stored lower-cased.
 - Redaction patterns are heuristics; only exact registered secret values are guaranteed to be removed.
 - Provider limits in `docs/PROVIDER_REGISTRY.md` are still search-derived (`verified_at: null`).
 - Context7 and the GitHub plugin failed to connect in the authoring sessions; library behaviour was confirmed by running the installed versions (pydantic 2.14.2, pydantic-settings 2.16.2).
@@ -286,3 +411,6 @@ The registry lists nine more free or free-trial providers (chainstack, drpc, get
 - Orphaning trusts a single provider's canonical hash. Dashboard counters still count orphaned transactions.
 - Token-account history is bounded (5 accounts, 10 signatures each per run) and only the public Solana endpoint is declared to support `getTokenAccountsByOwner`.
 - Resource figures in `IMPLEMENTATION_LOG.md` come from this sandbox, not from the production VPS.
+- Since 2026-12-01 the VPS test deployment has 7 keyed providers configured (infura/ankr/alchemy/dwellir/blockpi for Ethereum; alchemy/validationcloud for Solana). All passed health checks, and one manual collection per chain succeeded through them. Scheduled collectors remain off. The production install (systemd, Caddy, `/etc/bip`) has not been done: it needs root.
+- Since 2026-12-01 NodeReal and dRPC (now `drpc-eth`, an RPC provider, 100-block log limit on Free) are also configured and healthy, so 9 keyed providers are set up in total.
+- **Wallet clusters and money movement v1** (2026-12-01, ADR-061 Proposed): rule-based clusters (deposit reuse, shared funder, sweep; weak mutual links shown only) with hub and size guards, movement classes and inter-cluster flows, computed on demand; a `Clusters` page with a bubble map and evidence; a free `expand` action that grows stored data around a seed. Live: 1 cluster of 4 wallets from 115 stored transfers; more data is needed for richer clusters.
