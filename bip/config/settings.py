@@ -187,8 +187,8 @@ class IngestSettings(BaseModel):
     """Ethereum transactions stored without a receipt that are re-fetched per wallet run."""
     repair_max_attempts: Annotated[int, Field(ge=1, le=20)] = 5
     """Failed fetches after which a placeholder or partial row is no longer retried."""
-    run_deadline_s: Annotated[float, Field(gt=0, le=90)] = 90.0
-    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=150)] = 150
+    run_deadline_s: Annotated[float, Field(gt=0, le=180)] = 90.0
+    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=500)] = 150
 
     @model_validator(mode="after")
     def _limits(self) -> Self:
@@ -366,7 +366,8 @@ class CollectorSettings(BaseModel):
     record the skipped range as a coverage gap instead of reading ever-staler blocks."""
     min_native_value_eth: Annotated[int, Field(ge=1, le=1_000_000)] = 10
     """A top-level native transfer is stored when it moves at least this much ETH."""
-    max_receipts_per_run: Annotated[int, Field(ge=1, le=150)] = 40
+    max_receipts_per_run: Annotated[int, Field(ge=1, le=500)] = 40
+    max_receipts_per_block: Annotated[int, Field(ge=0, le=200)] = 0
     """Receipts fetched per run (creations and large transfers each need one)."""
     max_pools_per_run: Annotated[int, Field(ge=0, le=100)] = 10
     """New pool-creation events stored per run (each costs transaction and receipt calls)."""
@@ -379,8 +380,8 @@ class CollectorSettings(BaseModel):
     max_reserve_pools: Annotated[int, Field(ge=0, le=200)] = 100
     """Known v2-style pools whose ``Sync`` events are read per run (one address-filtered call)."""
     max_reserve_updates_per_run: Annotated[int, Field(ge=0, le=2000)] = 500
-    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=150)] = 150
-    run_deadline_s: Annotated[float, Field(gt=0, le=90)] = 90.0
+    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=500)] = 150
+    run_deadline_s: Annotated[float, Field(gt=0, le=180)] = 90.0
     extra_factories: Annotated[tuple[str, ...], NoDecode] = ()
     """Extra pool factories (``0x`` addresses, comma-separated in the environment) the operator
     has verified. Pools from a factory that is neither built in nor listed here are recorded but

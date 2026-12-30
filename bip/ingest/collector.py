@@ -297,6 +297,10 @@ class ChainCollector:
                     header, txs, src = pair
                     sources[number] = src.provider_id
                     wanted = self._wanted(txs, min_wei, m, relevance=relevance_idx)
+                    if cfg.max_receipts_per_block > 0 and len(wanted) > cfg.max_receipts_per_block:
+                        wanted.sort(key=lambda item: (not item[2], 0))
+                        m['skipped_over_receipt_cap'] += len(wanted) - cfg.max_receipts_per_block
+                        wanted = wanted[: cfg.max_receipts_per_block]
                     room = min(cfg.max_receipts_per_run - receipts, limit - budget.calls)
                     if len(wanted) > room and (headers or receipts):
                         stop = (
