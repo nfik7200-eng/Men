@@ -15,11 +15,13 @@ import { FlowsView } from "../CapitalFlows";
 import { GraphView } from "../Graph";
 import { ClassificationPanel, Investigation } from "../Research";
 import WalletIntel from "../WalletIntel";
+import DetectiveTab from "./DetectiveTab";
 import MemoryTab from "./MemoryTab";
 import { IngestPanel, WalletActivity } from "../Wallets";
 
 export const TABS = [
   ["overview", "Overview"],
+  ["detective", "Detective"],
   ["activity", "Activity"],
   ["flows", "Flows"],
   ["graph", "Graph"],
@@ -137,6 +139,8 @@ function TabContent({ tab, s, base, onChange, nonce }: { tab: Tab; s: WalletStat
       return <ResearchTab s={s} />;
     case "cases":
       return <CasesTab s={s} onChange={onChange} />;
+    case "detective":
+      return <DetectiveTab chain={s.chain} address={s.address} onCaseOpened={onChange} />;
     case "memory":
       return <MemoryTab chain={s.chain} address={s.address} />;
     case "evidence":

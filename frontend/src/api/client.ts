@@ -1,3 +1,87 @@
+export interface DetectiveCaseFile {
+  generated_at: string;
+  subject: {
+    chain: string;
+    address: string;
+    entity_name: string | null;
+    roles: string[];
+    labels: Array<{ label: string; dimension: string | null; source: string | null; status: string | null }>;
+    taxonomy: Array<{ key: string; name: string; dimension: string; confidence: number }>;
+    transaction_count: number;
+    transfer_count: number;
+    contracts_deployed: number;
+    first_seen: string | null;
+    last_seen: string | null;
+    stored_in_wallets: boolean;
+  };
+  risk_assessment: {
+    risk_score: number;
+    risk_level: string;
+    verdict: string;
+    drivers: string[];
+  };
+  suspicious_patterns: Array<{
+    pattern: string;
+    severity: string;
+    confidence: number;
+    title: string;
+    summary: string;
+    evidence: Record<string, unknown>;
+  }>;
+  funding_and_cashout: {
+    funding_sources: Array<{
+      hops: number;
+      source: string;
+      source_entity: string | null;
+      source_roles: string[];
+      path: string[];
+      amount: number;
+      amount_display: string;
+      asset_symbol: string;
+      timestamp: string | null;
+      tx_ids: string[];
+    }>;
+    cashout_destinations: Array<{
+      hops: number;
+      destination: string;
+      destination_entity: string | null;
+      destination_roles: string[];
+      is_cashout_endpoint: boolean;
+      path: string[];
+      amount: number;
+      amount_display: string;
+      asset_symbol: string;
+      timestamp: string | null;
+      tx_ids: string[];
+    }>;
+    known_cashout_hits: number;
+  };
+  counterparties: Array<{
+    address: string;
+    entity_name: string | null;
+    roles: string[];
+    inbound_count: number;
+    outbound_count: number;
+    total_count: number;
+    inbound_amount: number;
+    outbound_amount: number;
+    assets: string[];
+    first_seen: string | null;
+    last_seen: string | null;
+  }>;
+  counterparty_count: number;
+  linked_wallets: Array<{
+    address: string;
+    entity_name: string | null;
+    roles: string[];
+    reasons: string[];
+    confidence: number;
+    details: string[];
+  }>;
+  linked_wallet_count: number;
+  coverage_note: string;
+}
+
 import { csrfToken, sessionEnded } from "../auth/session";
 import type { BigQueryEstimate, ClusterDetail, ClusterExpand, ClustersOverview, BigQueryResult, BigQueryUsage, DiscoveryRunResult,
   ContractInfo,
@@ -524,6 +608,14 @@ export const api = {
     request<MemeMomentum>(`/strategies/meme-momentum/${enc(chain)}/${enc(address)}`),
   devTracker: (chain: string, address: string) =>
     request<DevTracker>(`/strategies/dev-tracker/${enc(chain)}/${enc(address)}`),
+  // ---- blockchain & wallet detective
+  detectiveCaseFile: (chain: string, address: string, opts: { max_hops?: number; direction?: string } = {}) =>
+    request<DetectiveCaseFile>(`/detective/wallets/${enc(chain)}/${enc(address)}/case-file` + queryString(opts)),
+  openDetectiveCase: (chain: string, address: string, body: { title?: string; max_hops?: number } = {}) =>
+    request<{ investigation_id: number; title: string; risk_score: number; risk_level: string; patterns_attached: number }>(
+      `/detective/wallets/${enc(chain)}/${enc(address)}/open-case`,
+      { method: "POST", ...json(body) }
+    ),
   // ---- worthy wallets intelligence
   worthyWallets: (opts: { chain?: string; min_score?: number; limit?: number; include_free_feeds?: boolean } = {}) =>
     request<WorthyWalletsReport>("/intel/wallets/worthy" + queryString(opts)),
