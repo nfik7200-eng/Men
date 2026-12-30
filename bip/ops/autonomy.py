@@ -8,7 +8,7 @@ off by default, and registered by build_jobs() when enabled.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
@@ -102,6 +102,17 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
     existing = {(e.chain, e.address.lower()) for e in wl.entries}
     total_entries = len(wl.entries)
     remaining = max(0, w.auto_promote_max_watchlist_entries - total_entries)
+    if remaining == 0:
+        # Rotate out oldest stale auto-promoted entries (>14d) so the watchlist does not stall.
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
+        stale = sorted([e for e in wl.entries if (e.note or '').startswith(('auto-promoted', 'from signal ')) and str(e.created_at) < cutoff], key=lambda e: str(e.created_at))[: w.auto_promote_max_per_run]
+        if stale:
+            with ctx.repo.transaction() as conn:
+                conn.execute(schema.watchlist_entries.delete().where(schema.watchlist_entries.c.id.in_([e.id for e in stale])))
+            wl = ctx.repo.get_watchlist(wl_id)
+            existing = {(e.chain, e.address.lower()) for e in wl.entries}
+            total_entries = len(wl.entries)
+            remaining = max(0, w.auto_promote_max_watchlist_entries - total_entries)
     if remaining == 0:
         return {
             "watchlist_id": wl_id,

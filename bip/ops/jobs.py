@@ -170,6 +170,15 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 contacts_providers=True,
             )
         )
+    if w.classification_refresh_enabled:
+        jobs.append(
+            Job(
+                'classification_refresh',
+                timedelta(hours=w.classification_refresh_interval_hours),
+                lambda: _classification_refresh(ctx),
+                'Seed taxonomy labels and refresh the additive classification & unknown-discovery tables. Local database only.',
+            )
+        )
     if ctx.settings.ml.continuous_training_enabled:
         jobs.append(
             Job(
@@ -420,13 +429,23 @@ def _continuous_training(ctx: AppContext) -> str:
     from bip.ml.runtime import MLUnavailableError
 
     run = ContinuousTraining(ctx.repo, ctx.settings, ctx.trainer, ctx.classifier, ctx.ranking)
-    chains = [c for c in ("ethereum", "solana") if c in ctx.settings.enabled_chains]
+    from sqlalchemy import func, select
+    from bip.db import schema as _schema
+    configured = ctx.settings.ml.continuous_training_chains
+    chains = [c for c in configured if c in ctx.settings.enabled_chains]
     parts: list[str] = []
     # the same locks as the manual training and ranking routes
     if not ctx.train_lock.acquire(blocking=False):
         return "skipped: a training run is in progress"
     try:
+        trained_chains: list[str] = []
         for chain in chains:
+            with ctx.repo.transaction() as _conn:
+                _n = int(_conn.execute(select(func.count(_schema.wallet_labels.c.id)).where(_schema.wallet_labels.c.chain == chain)).scalar() or 0)
+            if _n < ctx.settings.ml.min_labelled_wallets:
+                parts.append(f"{chain}: skipped (unlabelled: {_n} labels)")
+                continue
+            trained_chains.append(chain)
             try:  # one chain failing must not stop the other
                 parts.append(f"{chain}: {run.run_wallet(chain)['decision']}")
             except MLUnavailableError:
@@ -437,7 +456,7 @@ def _continuous_training(ctx: AppContext) -> str:
         ctx.train_lock.release()
     if ctx.analysis_lock.acquire(blocking=False):
         try:
-            decisions = run.run_ranking(chains)
+            decisions = run.run_ranking(trained_chains or chains)
             parts.append(f"ranking: {', '.join(d['decision'] for d in decisions)}")
         finally:
             ctx.analysis_lock.release()
@@ -811,3 +830,14 @@ def _intel_market_refresh(ctx: AppContext) -> str:
     except Exception as exc:  # noqa: BLE001 - reported in the job detail
         parts.append(f"tracking failed ({type(exc).__name__})")
     return ", ".join(parts)
+
+
+def _classification_refresh(ctx: AppContext) -> str:
+    from bip.classification.pipeline import refresh
+
+    stats = refresh(ctx.repo.engine)
+    return (
+        f"subjects={stats.get('subjects_created', 0)} "
+        f"evidence={stats.get('evidence_items', 0)} "
+        f"unknowns={stats.get('unknown_observations', 0)}"
+    )

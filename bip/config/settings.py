@@ -302,7 +302,9 @@ class WorkersSettings(BaseModel):
     auto_promote_min_score: Annotated[float, Field(ge=0.0, le=100.0)] = 65.0
     auto_promote_min_confidence: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4
     auto_promote_max_per_run: Annotated[int, Field(ge=1, le=50)] = 5
-    auto_promote_max_watchlist_entries: Annotated[int, Field(ge=1, le=500)] = 50
+    auto_promote_max_watchlist_entries: Annotated[int, Field(ge=1, le=500)] = 150
+    classification_refresh_enabled: bool = True
+    classification_refresh_interval_hours: Annotated[int, Field(ge=1, le=24 * 7)] = 6
     auto_promote_watchlist_name: Annotated[str, Field(min_length=1, max_length=80)] = (
         "autonomous-signals"
     )
@@ -629,6 +631,13 @@ class MLSettings(BaseModel):
     continuous_training_enabled: bool = False
     """Allow scheduled retraining of challenger models (off by default)."""
     continuous_interval_hours: Annotated[int, Field(ge=1, le=24 * 30)] = 6
+    continuous_training_chains: Annotated[tuple[str, ...], NoDecode] = ('ethereum', 'solana', 'base', 'arbitrum', 'bnb')
+    @field_validator('continuous_training_chains', mode='before')
+    @classmethod
+    def _split_training_chains(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            return tuple(x.strip().lower() for x in v.split(',') if x.strip())
+        return v
     continuous_min_new_examples: Annotated[int, Field(ge=1, le=1_000_000)] = 20
     """New filtered examples needed since the last run before a challenger is trained."""
     promotion_brier_tolerance: Annotated[float, Field(ge=0.0, le=1.0)] = 0.005

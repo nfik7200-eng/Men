@@ -1026,6 +1026,8 @@ def solana_new_entities(ctx: Context) -> DetectorOutput:
 
     out: list[RawCandidate] = []
     for r in rows:
+        if str(r.kind) == "mint" and str(r.ref) not in first_pooled:
+            continue
         subject_kind, family, title, cap_conf = _SOLANA_KINDS[str(r.kind)]
         detail = details[int(r.id)]
         extra: dict[str, Any] = {}

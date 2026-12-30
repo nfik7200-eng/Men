@@ -30,6 +30,7 @@ CHAIN_BASE_ASSETS: dict[str, frozenset[str]] = {}
 verifies them; unverified addresses are never assumed."""
 _NATIVE_DECIMALS = {"ethereum": 18, "solana": 9}
 _SERVICE_CATEGORIES = ("exchange", "bridge", "protocol", "mixer", "service")
+_SERVICE_WALLET_LABELS = ("exchange_hot_wallet", "exchange_deposit_wallet", "bridge_contract", "defi_protocol_contract", "mixer", "service")
 _CONTRACT_LABELS = (
     "smart_contract",
     "token_contract",
@@ -118,6 +119,16 @@ class ClusterService:
                         el.c.chain == chain,
                         el.c.status == "approved",
                         el.c.category.in_(_SERVICE_CATEGORIES),
+                    )
+                )
+            }
+            services |= {
+                str(r[0])
+                for r in conn.execute(
+                    select(wl.c.address).where(
+                        wl.c.chain == chain,
+                        wl.c.value == 1,
+                        wl.c.label.in_(_SERVICE_WALLET_LABELS),
                     )
                 )
             }

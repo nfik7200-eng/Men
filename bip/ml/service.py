@@ -332,6 +332,8 @@ class ClassificationService:
         roles: list[J] = []
         not_assigned: list[J] = []
         for lab, spec in sorted(art["labels"].items()):
+            if taxonomy.get(lab).dimension == "account_type":
+                continue
             est, thr, calibrated = spec["estimator"], spec["thresholds"], spec["calibrated"]
             score = float(est.predict_proba(x)[0, 1])
             status: str | None = None

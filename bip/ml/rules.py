@@ -207,7 +207,8 @@ def roles(repo: Repository, ds: WalletDataset, fv: FeatureVector, as_of: datetim
             )
         )
     first = v["days_since_first_seen"]
-    if v["tx_count"] is not None and (v["tx_count"] < 5 or (first is not None and first <= 7)):
+    has_high_freq = any(r["label"] == "high_frequency_activity" for r in out)
+    if not has_high_freq and v["tx_count"] is not None and (v["tx_count"] < 5 or (first is not None and first <= 7)):
         why = (
             f"only {int(v['tx_count'])} transactions observed"
             if v["tx_count"] < 5
