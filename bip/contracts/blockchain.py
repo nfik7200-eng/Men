@@ -71,6 +71,23 @@ def family_of(chain_id: str) -> ChainFamily:
     return get_chain(chain_id).family
 
 
+def is_evm_chain(chain_id: str) -> bool:
+    """True for every known EVM chain (ethereum, base, arbitrum, bnb); False for Solana and
+    for unknown chains. Use this instead of comparing with "ethereum" when the question is
+    whether this chain uses the EVM data model (0x addresses, block numbers, eth_* RPC)."""
+    spec = KNOWN_CHAINS.get(chain_id)
+    return spec is not None and spec.family is ChainFamily.EVM
+
+
+def chains_of_family(family: ChainFamily) -> tuple[str, ...]:
+    """Known chain slugs of one family, in registry order."""
+    return tuple(c for c, spec in KNOWN_CHAINS.items() if spec.family is family)
+
+
+EVM_CHAINS: tuple[str, ...] = chains_of_family(ChainFamily.EVM)
+"""Every EVM chain BIP can describe, taken from KNOWN_CHAINS."""
+
+
 def _known_chain(value: str) -> str:
     get_chain(value)
     return value

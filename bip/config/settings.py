@@ -323,6 +323,8 @@ class WorkersSettings(BaseModel):
     gap_backfill_max_blocks_per_run: Annotated[int, Field(ge=1, le=200)] = 10
     gap_backfill_max_rpc_calls_per_run: Annotated[int, Field(ge=2, le=500)] = 25
     gap_backfill_min_spare_budget_ratio: Annotated[float, Field(ge=0.0, le=1.0)] = 0.25
+    historical_stream_enabled: bool = False
+    historical_stream_interval_minutes: Annotated[int, Field(ge=5, le=1440)] = 30
     extra_evm_scan_enabled: bool = False
     extra_evm_chains: tuple[str, ...] = ('base', 'arbitrum', 'bnb')
     catalyst_brief_enabled: bool = False
@@ -841,6 +843,14 @@ class AISettings(BaseModel):
         None
     )
     """An already-installed model tag. BIP never pulls or modifies Ollama models."""
+    optional_ollama_model: (
+        Annotated[str, Field(max_length=100, pattern=r"^[A-Za-z0-9._:\-/]+$")] | None
+    ) = None
+    """An extra installed Ollama tag (the trained BIP tool-calling model). It is not used
+    unless ``use_optional_ollama_model`` is true, so the default model stays in charge."""
+    use_optional_ollama_model: bool = False
+    """Off by default. When true and ``optional_ollama_model`` is set, BIP's Ollama provider
+    uses the optional model instead of ``ollama_model``. Turn it off to return to the default."""
     api_base_url: str | None = None
     """OpenAI-compatible endpoint (https). Optional; never required."""
     api_model: Annotated[str, Field(max_length=100)] | None = None
@@ -854,6 +864,25 @@ class AISettings(BaseModel):
     max_report_bytes: Annotated[int, Field(ge=1024, le=30 * 1024)] = 30 * 1024
     max_concurrent: Annotated[int, Field(ge=1, le=2)] = 2
     max_model_output_bytes: Annotated[int, Field(ge=1024, le=64 * 1024)] = 16 * 1024
+
+
+
+class HistoricalSettings(BaseModel):
+    """Storage-efficient genesis-to-present streaming, budgets, and TTL buffers (BIP_HISTORICAL__*)."""
+
+    aggregates_budget_bytes: ByteSize = ByteSize(128 * 1024**2)
+    evidence_budget_bytes: ByteSize = ByteSize(512 * 1024**2)
+    raw_buffer_budget_bytes: ByteSize = ByteSize(64 * 1024**2)
+    on_demand_cache_budget_bytes: ByteSize = ByteSize(64 * 1024**2)
+    raw_buffer_ttl_hours: Annotated[int, Field(ge=1, le=720)] = 24
+    on_demand_cache_ttl_hours: Annotated[int, Field(ge=1, le=720)] = 72
+    eth_window_size: Annotated[int, Field(ge=10, le=100_000)] = 1_000
+    sol_window_size: Annotated[int, Field(ge=10, le=1_000_000)] = 10_000
+    stream_blocks_per_run: Annotated[int, Field(ge=1, le=500)] = 20
+    stream_slots_per_run: Annotated[int, Field(ge=1, le=500)] = 20
+    stream_max_rpc_calls: Annotated[int, Field(ge=5, le=1000)] = 80
+    stream_max_bytes_per_run: ByteSize = ByteSize(16 * 1024**2)
+    stream_deadline_s: Annotated[float, Field(gt=0, le=300)] = 60.0
 
 
 class Settings(BaseSettings):
@@ -896,6 +925,7 @@ class Settings(BaseSettings):
     discovery: DiscoverySettings = DiscoverySettings()
     collector: CollectorSettings = CollectorSettings()
     backfill: BackfillSettings = BackfillSettings()
+    historical: HistoricalSettings = HistoricalSettings()
     memory: MemorySettings = MemorySettings()
     solana_collector: SolanaCollectorSettings = SolanaCollectorSettings()
     auth: AuthSettings = AuthSettings()

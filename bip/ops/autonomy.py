@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from bip.chains.common import integer
 from bip.chains.ethereum.parse import quantity
 from bip.chains.identity import EXPECTED_IDENTITY, identity_matches
+from bip.contracts.blockchain import is_evm_chain
 from bip.core.exceptions import BIPError
 from bip.core.logging import get_logger
 from bip.db import schema
@@ -316,7 +317,7 @@ def run_provider_health(ctx: AppContext) -> dict[str, Any]:
             observed = str(identity.result)[:100]
             if not identity_matches(chain, identity.result):
                 outcome, detail = "network_mismatch", f"expected {EXPECTED_IDENTITY[chain].label}"
-            elif chain == "ethereum":
+            elif is_evm_chain(chain):
                 head = ctx.router.call(chain, "eth_blockNumber", [], provider_id=spec.id)
                 head_block = quantity(head.result, "eth_blockNumber")
                 ok, outcome = True, "ok"

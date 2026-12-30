@@ -50,6 +50,7 @@ from bip.router.router import (
 from bip.rpc.jsonrpc import RpcError
 from bip.rpc.transport import TransportError
 from bip.security.secrets import redact_text
+from bip.storage.historical_store import RelevanceIndex
 
 log = get_logger("bip.collector")
 
@@ -94,7 +95,7 @@ class ChainCollector:
         self._repo = repo
         self._store = ObservationStore(repo)
         self._cfg = settings.collector
-        self._feeds = EventFeeds(repo, settings.collector, self._record_gap)
+        self._feeds = EventFeeds(repo, settings.collector, self._record_gap, chain=chain)
         self._checkpoints = CheckpointStore(repo)
 
     def ingest_single_block(
@@ -102,27 +103,58 @@ class ChainCollector:
         header: eth.BlockHeader,
         txs: list[object],
         source: Any,
+        *,
+        adapter: EthereumAdapter | None = None,
     ) -> dict[str, int]:
+        """Parse and selectively persist relevant transactions from one finalized block."""
         min_wei = self._cfg.min_native_value_eth * 10**18
+        rel_idx = RelevanceIndex.load(self._repo, self._chain)
+        m: dict[str, Any] = {
+            "rejected": 0,
+            "skipped_below_threshold": 0,
+            "receipt_missing": 0,
+            "contract_creations_stored": 0,
+            "large_transfers_stored": 0,
+            "relevant_entity_stored": 0,
+        }
+        wanted = self._wanted(txs, min_wei, m, relevance=rel_idx)
         stored = 0
-        seen = 0
-        for raw_tx in txs:
-            seen += 1
-            if not isinstance(raw_tx, dict):
-                continue
-            val_raw = raw_tx.get('value')
-            try:
-                val_wei = int(val_raw, 16) if isinstance(val_raw, str) else int(val_raw or 0)
-            except (TypeError, ValueError):
-                val_wei = 0
-            if val_wei < min_wei:
-                continue
-            try:
-                persist_transaction(self._store, raw_tx, None, header, source, Finality.FINALIZED)
-                stored += 1
-            except Exception:
-                continue
-        return {'transactions_seen': seen, 'stored': stored}
+        if adapter is not None:
+            self._scan_block(adapter, header, source, wanted, m)
+            stored = len(wanted) - m["receipt_missing"] - m["rejected"]
+        else:
+            self._store.store_block(
+                chain=self._chain,
+                block_hash=header.hash,
+                block_number=header.number,
+                slot=None,
+                parent_hash=header.parent_hash,
+                block_time=header.timestamp,
+                tx_count=header.tx_count,
+                finality=Finality.FINALIZED.value,
+                provenance_json=eth.to_block_contract(
+                    header, source, Finality.FINALIZED, chain=self._chain
+                ).provenance.model_dump_json(),
+            )
+            for raw, _txh, _creation in wanted:
+                try:
+                    parsed = eth.parse_transaction(
+                        raw,
+                        None,
+                        block_time=header.timestamp,
+                        src=source,
+                        finality=Finality.FINALIZED,
+                        chain=self._chain,
+                    )
+                    if persist_transaction(self._repo, parsed):
+                        stored += 1
+                except Exception:  # noqa: BLE001
+                    continue
+        return {
+            "transactions_seen": len(txs),
+            "stored": max(0, stored),
+            "discarded": max(0, len(txs) - len(wanted)),
+        }
 
     def status(self) -> dict[str, Any]:
         raw = self._repo.get_meta(self._last_run_key)
@@ -154,6 +186,7 @@ class ChainCollector:
         budget = CallBudget.create(cfg.max_rpc_calls_per_run, cfg.run_deadline_s)
         adapter = EthereumAdapter(self._router, budget=budget, chain=self._chain)  # no raw sink: disk constraint
         min_wei = cfg.min_native_value_eth * 10**18
+        relevance_idx = RelevanceIndex.load(self._repo, self._chain)
         m: dict[str, Any] = {
             "status": "succeeded",
             "started_at": utcnow().isoformat(),
@@ -263,7 +296,7 @@ class ChainCollector:
                         break
                     header, txs, src = pair
                     sources[number] = src.provider_id
-                    wanted = self._wanted(txs, min_wei, m)
+                    wanted = self._wanted(txs, min_wei, m, relevance=relevance_idx)
                     room = min(cfg.max_receipts_per_run - receipts, limit - budget.calls)
                     if len(wanted) > room and (headers or receipts):
                         stop = (
@@ -478,7 +511,7 @@ class ChainCollector:
 
     def wanted(self, txs: list[object], m: dict[str, Any]) -> list[tuple[object, str, bool]]:
         """Public for the backfill: the transactions of a block worth a receipt."""
-        return self._wanted(txs, int(self._cfg.min_native_value_eth * 10**18), m)
+        return self._wanted(txs, int(self._cfg.min_native_value_eth * 10**18), m, relevance=RelevanceIndex.load(self._repo, self._chain))
 
     def scan_block(
         self,
@@ -493,9 +526,14 @@ class ChainCollector:
         return self._scan_block(adapter, header, src, wanted, m)
 
     def _wanted(
-        self, txs: list[object], min_wei: int, m: dict[str, Any]
+        self,
+        txs: list[object],
+        min_wei: int,
+        m: dict[str, Any],
+        *,
+        relevance: RelevanceIndex | None = None,
     ) -> list[tuple[object, str, bool]]:
-        """Transactions worth a receipt: creations and transfers of at least the threshold."""
+        """Transactions worth a receipt: watched/relevant entities, creations, or >= threshold."""
         out: list[tuple[object, str, bool]] = []
         for raw in txs:
             try:
@@ -506,9 +544,16 @@ class ChainCollector:
             except ParseError:
                 m["rejected"] += 1
                 continue
-            if not creation and value < min_wei:
+            rel_reason = (
+                relevance.match_reason([t.get("from"), t.get("to")])
+                if relevance is not None
+                else None
+            )
+            if rel_reason is None and not creation and value < min_wei:
                 m["skipped_below_threshold"] += 1
                 continue
+            if rel_reason is not None and not creation and value < min_wei:
+                m["relevant_entity_stored"] = int(m.get("relevant_entity_stored", 0)) + 1
             out.append((raw, txh, creation))
         return out
 
@@ -526,7 +571,7 @@ class ChainCollector:
         manifest and recorded as a gap for the block.
         """
         self._store.store_block(
-            chain="ethereum",
+            chain=self._chain,
             block_hash=header.hash,
             block_number=header.number,
             slot=None,
@@ -535,7 +580,7 @@ class ChainCollector:
             tx_count=header.tx_count,
             finality=Finality.FINALIZED.value,
             provenance_json=eth.to_block_contract(
-                header, src, Finality.FINALIZED
+                header, src, Finality.FINALIZED, chain=self._chain
             ).provenance.model_dump_json(),
         )
         lost = 0
@@ -552,6 +597,7 @@ class ChainCollector:
                     block_time=header.timestamp,
                     src=rsrc,
                     finality=Finality.FINALIZED,
+                    chain=self._chain,
                 )
             except ParseError:
                 m["rejected"] += 1

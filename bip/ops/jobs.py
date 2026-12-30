@@ -297,6 +297,18 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Correlate zero-key off-chain catalysts with on-chain signals via local Ollama.",
             )
         )
+    if w.free_data_enrichment_enabled:
+        jobs.append(
+            Job(
+                "intel_market_refresh",
+                timedelta(minutes=max(30, w.free_data_enrichment_interval_minutes)),
+                lambda: _intel_market_refresh(ctx),
+                "Refresh tracked new memecoins (DexScreener/GeckoTerminal) and wallet PnL "
+                "snapshots with bounded retention. Separate intel DB; never blocks RPC ingestion. "
+                "CONTACTS EXTERNAL SITES.",
+                contacts_providers=True,
+            )
+        )
     return jobs
 
 
@@ -350,12 +362,44 @@ def _web_feeds(ctx: AppContext) -> str:
     return f"{len(parts)} feed(s): " + ", ".join(parts)
 
 
+def _processing_chains(ctx: AppContext) -> list[str]:
+    """Chains whose stored data the local analysis jobs (memory, expansion) fold in.
+
+    Ethereum and Solana as before, plus extra EVM chains (Base, Arbitrum, BNB) once their scan
+    is switched on or once BIP already stores transactions or transfers for them.
+    """
+    out = ["ethereum", "solana"]
+    w = ctx.settings.workers
+    extra = [c for c in w.extra_evm_chains if c not in out]
+    if not extra:
+        return out
+    if w.extra_evm_scan_enabled:
+        return [*out, *extra]
+    with ctx.repo.transaction() as conn:
+        have = {
+            str(c)
+            for (c,) in conn.execute(
+                select(schema.transactions.c.chain)
+                .where(schema.transactions.c.chain.in_(extra))
+                .distinct()
+            ).all()
+        } | {
+            str(c)
+            for (c,) in conn.execute(
+                select(schema.transfers.c.chain)
+                .where(schema.transfers.c.chain.in_(extra))
+                .distinct()
+            ).all()
+        }
+    return [*out, *(c for c in extra if c in have)]
+
+
 def _memory(ctx: AppContext) -> str:
     from bip.intel.memory import MemoryBusyError
 
     parts: list[str] = []
-    for chain in ("ethereum", "solana"):
-        if chain not in ctx.settings.enabled_chains:
+    for chain in _processing_chains(ctx):
+        if chain in ("ethereum", "solana") and chain not in ctx.settings.enabled_chains:
             continue
         try:  # one chain failing must not stop the other
             r = ctx.memory.refresh(chain)
@@ -425,8 +469,8 @@ def _expand(ctx: AppContext) -> str:
         return "skipped: a discovery pass is in progress"
     try:
         parts: list[str] = []
-        for chain in ("ethereum", "solana"):
-            if chain not in ctx.settings.enabled_chains:
+        for chain in _processing_chains(ctx):
+            if chain in ("ethereum", "solana") and chain not in ctx.settings.enabled_chains:
                 continue
             for policy in ("shared_neighbourhood", "deployer_network"):
                 r = ctx.expansion.run(policy, chain)
@@ -670,7 +714,7 @@ def _extra_evm_scan(ctx: AppContext, chain: str) -> str:
 
 
 def _catalyst_brief(ctx: AppContext) -> str:
-    from bip.research.catalyst_brief import CatalystBriefPipeline, OnChainSignalRef
+    from bip.research.catalyst_brief import CatalystBriefPipeline
     from bip.research.llm import build_provider
     from bip.sources.free_data import FreeDataHub
 
@@ -735,3 +779,35 @@ def _web_intel_crawl(ctx: AppContext) -> str:
     )
     return f"crawled {res['sources_crawled']} source(s)"
 
+
+def _intel_market_refresh(ctx: AppContext) -> str:
+    from bip.intel.memecoin_tracker import MemecoinTracker, operational_db_path
+    from bip.intel.wallet_pnl import WalletPnlEngine
+
+    root = ctx.settings.resolved_data_root
+    bip_db = operational_db_path(ctx.settings)
+    parts: list[str] = []
+    try:
+        m = MemecoinTracker(root, bip_db).refresh()
+        parts.append(f"memecoins={m.get('stored', m.get('status'))}")
+    except Exception as exc:  # noqa: BLE001 - reported in the job detail
+        parts.append(f"memecoins failed ({type(exc).__name__})")
+    try:
+        p = WalletPnlEngine(root, bip_db).refresh_leaderboard()
+        parts.append(f"pnl_wallets={p.get('wallets_computed', p.get('status'))}")
+    except Exception as exc:  # noqa: BLE001 - reported in the job detail
+        parts.append(f"pnl failed ({type(exc).__name__})")
+    try:
+        from bip.intel.market_overview import MarketOverview
+        from bip.intel.wallet_activity import WalletActivity
+        from bip.intel.whale_positions import WhalePositions
+
+        a = WalletActivity(root, bip_db).refresh_cache()
+        parts.append(f"wallet_activity={a.get('wallets_cached')}")
+        w = WhalePositions(root, bip_db).snapshot()
+        parts.append(f"whales={w.get('whales')}")
+        MarketOverview(root, bip_db).overview(record=True)
+        parts.append("market_history=recorded")
+    except Exception as exc:  # noqa: BLE001 - reported in the job detail
+        parts.append(f"tracking failed ({type(exc).__name__})")
+    return ", ".join(parts)

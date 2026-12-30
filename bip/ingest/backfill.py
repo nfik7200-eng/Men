@@ -37,6 +37,7 @@ from bip.chains.ethereum import parse as eth
 from bip.chains.ethereum.adapter import EthereumAdapter
 from bip.chains.solana.adapter import SolanaAdapter
 from bip.config.settings import Settings
+from bip.contracts.blockchain import EVM_CHAINS, is_evm_chain
 from bip.core.logging import get_logger
 from bip.db.checkpoints import (
     CheckpointStatus,
@@ -70,7 +71,8 @@ Kind = Literal[
 ]
 READ_ERRORS = (RpcError, ParseError, RoutingFailedError, TransportError)
 RECOVERABLE = (CoverageStatus.FAILED, CoverageStatus.SKIPPED, CoverageStatus.PROVIDER_UNAVAILABLE)
-VERSIONS = {"ethereum": ETH_VERSION, "solana": SOL_VERSION}
+VERSIONS: dict[str, str] = {"ethereum": ETH_VERSION, "solana": SOL_VERSION}
+VERSIONS.update({c: ETH_VERSION for c in EVM_CHAINS if c not in VERSIONS})
 RECEIPT_CAP_REASON = "qualifying transaction(s) not stored (receipt cap)"
 AMBIGUOUS_REASON = (
     "every provider asked said 'skipped, or missing in long-term storage': a skipped slot or "
@@ -133,14 +135,17 @@ class _EthReader(_Reader):
         settings: Settings,
         budget: CallBudget,
         store: CheckpointStore,
+        chain: str = "ethereum",
     ) -> None:
+        self.chain = chain
+        self.ref = StreamRef(chain, "collector")
         self._router, self._budget = router, budget
-        self._adapter = EthereumAdapter(router, budget=budget)
+        self._adapter = EthereumAdapter(router, budget=budget, chain=chain)
         self._used: list[EthereumAdapter] = [self._adapter]
-        self._collector = ChainCollector(router, repo, settings)
+        self._collector = ChainCollector(router, repo, settings, chain=chain)
         self._cfg = settings.collector
         self._store = store
-        self._feeds = EventFeeds(repo, settings.collector, self._gap)
+        self._feeds = EventFeeds(repo, settings.collector, self._gap, chain=chain)
         cap = settings.backfill.max_rpc_calls_per_run
         self._read_limit = cap - min(settings.collector.feed_call_reserve, cap // 2)
         self.headers: dict[int, eth.BlockHeader] = {}
@@ -196,11 +201,13 @@ class _EthReader(_Reader):
         once, pinned. The first that has it serves the rest of the run. Returns the block, None
         (nobody has it) or ``"transient"`` (a provider failed, so the answer is unknown)."""
         tried = [self._adapter.last_provider or "routed provider"]
-        views, _ = self._router.eligible("ethereum", "eth_getBlockByNumber")
+        views, _ = self._router.eligible(self.chain, "eth_getBlockByNumber")
         for v in views:
             if v.spec.id in tried:
                 continue
-            alt = EthereumAdapter(self._router, budget=self._budget, provider_id=v.spec.id)
+            alt = EthereumAdapter(
+                self._router, budget=self._budget, provider_id=v.spec.id, chain=self.chain
+            )
             self._used.append(alt)
             tried.append(v.spec.id)
             try:
@@ -347,8 +354,11 @@ class _Base:
         self._store = CheckpointStore(repo)
 
     def _reader(self, chain: str, budget: CallBudget) -> _Reader:
-        cls = _EthReader if chain == "ethereum" else _SolReader
-        return cls(self._router, self._repo, self._settings, budget, self._store)
+        if is_evm_chain(chain):
+            return _EthReader(
+                self._router, self._repo, self._settings, budget, self._store, chain=chain
+            )
+        return _SolReader(self._router, self._repo, self._settings, budget, self._store)
 
     def _budget(self) -> CallBudget:
         return CallBudget.create(self._cfg.max_rpc_calls_per_run, self._cfg.run_deadline_s)
@@ -367,7 +377,7 @@ class _Base:
             return "the live collector is running; live work has priority"
         limit = (
             self._cfg.max_live_lag_blocks
-            if ref.chain == "ethereum"
+            if is_evm_chain(ref.chain)
             else self._cfg.max_live_lag_slots
         )
         if live.lag is not None and live.lag > limit:
@@ -484,7 +494,7 @@ class Backfill(_Base):
         if boundary is None:
             days, rate = (
                 (cfg.ethereum_target_days, cfg.ethereum_blocks_per_day_estimate)
-                if ref.chain == "ethereum"
+                if is_evm_chain(ref.chain)
                 else (cfg.solana_target_days, cfg.solana_slots_per_day_estimate)
             )
             boundary = max(0, anchor - days * rate)
@@ -507,7 +517,7 @@ class Backfill(_Base):
         if hi < boundary:  # already at the boundary: nothing left to read
             self._store.mark(ref, "historical", CheckpointStatus.COMPLETE, decoder_version=version)
             return None
-        per_run = cfg.blocks_per_run if ref.chain == "ethereum" else cfg.slots_per_run
+        per_run = cfg.blocks_per_run if is_evm_chain(ref.chain) else cfg.slots_per_run
         lo = max(boundary, hi - per_run + 1)
         m["window"] = [lo, hi]
         current = self._store.get(ref, "historical")

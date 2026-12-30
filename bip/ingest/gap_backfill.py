@@ -82,32 +82,35 @@ def load_recorded_gaps(repo: Repository, chain: str = "ethereum") -> list[GapRan
             items = []
         if isinstance(items, list):
             for it in items:
-                if (
-                    isinstance(it, dict)
-                    and isinstance(it.get("first"), int)
-                    and isinstance(it.get("last"), int)
-                ):
-                    lo, hi = int(it["first"]), int(it["last"])
-                    if lo <= hi:
-                        merged.append(GapRange(lo, hi, str(it.get("reason", ""))))
+                if not isinstance(it, dict):
+                    continue
+                lo_raw = it.get("first", it.get("from_block", it.get("from_slot")))
+                hi_raw = it.get("last", it.get("to_block", it.get("to_slot")))
+                if isinstance(lo_raw, int) and isinstance(hi_raw, int) and lo_raw <= hi_raw:
+                    merged.append(GapRange(int(lo_raw), int(hi_raw), str(it.get("reason", ""))))
 
     store = CheckpointStore(repo)
-    stream = StreamRef(chain, "collector")
+    gap_statuses = (
+        CoverageStatus.SKIPPED,
+        CoverageStatus.FAILED,
+        CoverageStatus.PROVIDER_UNAVAILABLE,
+    )
     try:
-        cov_rows = store.gaps(stream)
+        cov_rows = store.ranges(
+            chain,
+            stream="collector",
+            statuses=gap_statuses,
+            include_resolved=False,
+            limit=500,
+        )
     except Exception:  # noqa: BLE001
         cov_rows = []
     for row in cov_rows:
-        status = getattr(row, "status", None)
-        if status in (
-            CoverageStatus.SKIPPED,
-            CoverageStatus.FAILED,
-            CoverageStatus.PROVIDER_UNAVAILABLE,
-        ):
-            lo = getattr(row, "from_position", None)
-            hi = getattr(row, "to_position", None)
-            if isinstance(lo, int) and isinstance(hi, int) and lo <= hi:
-                merged.append(GapRange(lo, hi, str(getattr(row, "reason", "") or "")))
+        lo = row.get("from_pos") if isinstance(row, dict) else getattr(row, "from_pos", None)
+        hi = row.get("to_pos") if isinstance(row, dict) else getattr(row, "to_pos", None)
+        reason = (row.get("reason") if isinstance(row, dict) else getattr(row, "reason", "")) or ""
+        if isinstance(lo, int) and isinstance(hi, int) and lo <= hi:
+            merged.append(GapRange(lo, hi, str(reason)))
 
     return _coalesce_gaps(merged)
 
@@ -272,7 +275,7 @@ class LowPriorityGapBackfill:
                 continue
 
             try:
-                header, txs, source = block; collector.ingest_single_block(header, txs, source)
+                header, txs, source = block; collector.ingest_single_block(header, txs, source, adapter=adapter)
             except Exception as exc:  # noqa: BLE001
                 log.warning("gap_backfill_persist_failed chain=%s block=%s error=%s", self._chain, block_number, exc)
                 failed += 1
@@ -282,7 +285,7 @@ class LowPriorityGapBackfill:
                 stream,
                 block_number,
                 block_number,
-                CoverageStatus.COMPLETE,
+                CoverageStatus.PROCESSED,
                 decoder_version=COLLECTOR_VERSION,
                 reason="recovered by low-priority gap backfill",
             )
@@ -297,7 +300,7 @@ class LowPriorityGapBackfill:
             status=status,
             blocks_filled=len(filled),
             blocks_failed=failed,
-            rpc_calls=budget.used,
+            rpc_calls=budget.calls,
             remaining_gaps=remaining,
             spare_budget_ratio=round(spare_ratio, 4),
             filled_blocks=filled,

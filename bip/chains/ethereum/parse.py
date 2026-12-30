@@ -13,7 +13,7 @@ from datetime import datetime
 from pydantic import ValidationError
 
 from bip.chains.common import SQL_INT_MAX, ParseError, SourceInfo, arr, obj, unix_time
-from bip.contracts.blockchain import AddressRef, BlockPosition
+from bip.contracts.blockchain import AddressRef, BlockPosition, ChainFamily, family_of
 from bip.contracts.blocks import EvmBlock
 from bip.contracts.events import EvmLog
 from bip.contracts.identifiers import EvmTxRef
@@ -29,6 +29,13 @@ from bip.contracts.transactions import EvmTransaction, TxStatus
 from bip.contracts.transfers import TokenStandard, TokenTransfer, TransferClassification
 
 CHAIN = "ethereum"
+
+
+def evm_chain(chain: str = CHAIN) -> str:
+    """Validate that ``chain`` is a known EVM chain (ethereum, base, arbitrum, bnb, ...)."""
+    if family_of(chain) is not ChainFamily.EVM:
+        raise ParseError("chain", f"{chain!r} is not an EVM chain")
+    return chain
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 """keccak256("Transfer(address,address,uint256)"), shared by ERC-20 and ERC-721."""
 
@@ -75,9 +82,10 @@ def provenance(
     tx_hash: str | None,
     event_time: datetime | None,
     finality: Finality,
+    chain: str = CHAIN,
 ) -> Provenance:
     return Provenance(
-        chain=CHAIN,
+        chain=chain,
         source_kind=SourceKind.RPC,
         source_provider=src.provider_id,
         source_method=src.method,
@@ -118,9 +126,11 @@ def parse_block_header(raw: object) -> BlockHeader:
     )
 
 
-def to_block_contract(h: BlockHeader, src: SourceInfo, finality: Finality) -> EvmBlock:
+def to_block_contract(
+    h: BlockHeader, src: SourceInfo, finality: Finality, *, chain: str = CHAIN
+) -> EvmBlock:
     return EvmBlock(
-        chain=CHAIN,
+        chain=chain,
         number=h.number,
         hash=h.hash,
         parent_hash=h.parent_hash,
@@ -133,6 +143,7 @@ def to_block_contract(h: BlockHeader, src: SourceInfo, finality: Finality) -> Ev
             tx_hash=None,
             event_time=h.timestamp,
             finality=finality,
+            chain=chain,
         ),
     )
 
@@ -152,6 +163,7 @@ def parse_transaction(
     block_time: datetime | None,
     src: SourceInfo,
     finality: Finality,
+    chain: str = CHAIN,
 ) -> ParsedTransaction:
     t = obj(raw_tx, "tx")
     tx_hash = hash32(t.get("hash"), "tx.hash")
@@ -188,7 +200,7 @@ def parse_transaction(
             created = address(r.get("contractAddress"), "receipt.contractAddress")
     try:
         tx = EvmTransaction(
-            chain=CHAIN,
+            chain=chain,
             tx_hash=tx_hash,
             block_number=block_number,
             block_hash=bhash,
@@ -207,6 +219,7 @@ def parse_transaction(
                 tx_hash=tx_hash,
                 event_time=block_time,
                 finality=finality,
+                chain=chain,
             ),
         )
     except ValidationError as exc:
@@ -216,7 +229,12 @@ def parse_transaction(
 
 
 def parse_log(
-    raw: object, src: SourceInfo, *, block_time: datetime | None, finality: Finality
+    raw: object,
+    src: SourceInfo,
+    *,
+    block_time: datetime | None,
+    finality: Finality,
+    chain: str = CHAIN,
 ) -> EvmLog:
     lg = obj(raw, "log")
     block_number = position(lg.get("blockNumber"), "log.blockNumber")
@@ -232,7 +250,7 @@ def parse_log(
     if not isinstance(removed, bool):
         raise ParseError("log.removed", "expected a boolean")
     return EvmLog(
-        chain=CHAIN,
+        chain=chain,
         block_number=block_number,
         block_hash=bhash,
         tx_hash=tx_hash,
@@ -249,6 +267,7 @@ def parse_log(
             tx_hash=tx_hash,
             event_time=block_time,
             finality=finality,
+            chain=chain,
         ),
     )
 
@@ -296,14 +315,14 @@ def decode_transfer_log(log: EvmLog) -> tuple[TokenTransfer | None, str | None]:
     elif recipient == zero:
         classification = TransferClassification.BURN
     transfer = TokenTransfer(
-        chain=CHAIN,
+        chain=log.chain,
         tx=EvmTxRef(tx_hash=log.tx_hash),
         position=BlockPosition(block_number=log.block_number, block_hash=log.block_hash),
         log_index=log.log_index,
         standard=standard,
-        token=AddressRef(chain=CHAIN, address=log.address),
-        from_address=AddressRef(chain=CHAIN, address=sender),
-        to_address=AddressRef(chain=CHAIN, address=recipient),
+        token=AddressRef(chain=log.chain, address=log.address),
+        from_address=AddressRef(chain=log.chain, address=sender),
+        to_address=AddressRef(chain=log.chain, address=recipient),
         amount_raw=amount,
         token_id=token_id,
         classification=classification,
@@ -318,13 +337,13 @@ def native_transfer(parsed: ParsedTransaction) -> TokenTransfer | None:
     if parsed.value_wei == 0 or tx.to_address is None or tx.status is TxStatus.FAILED:
         return None  # a reverted transaction moved no value
     return TokenTransfer(
-        chain=CHAIN,
+        chain=tx.chain,
         tx=EvmTxRef(tx_hash=tx.tx_hash),
         position=BlockPosition(block_number=tx.block_number, block_hash=tx.block_hash),
         standard=TokenStandard.NATIVE,
         token=None,
-        from_address=AddressRef(chain=CHAIN, address=tx.from_address),
-        to_address=AddressRef(chain=CHAIN, address=tx.to_address),
+        from_address=AddressRef(chain=tx.chain, address=tx.from_address),
+        to_address=AddressRef(chain=tx.chain, address=tx.to_address),
         amount_raw=parsed.value_wei,
         decimals=18,
         provenance=tx.provenance,

@@ -35,6 +35,7 @@ from bip.chains.ethereum.pools import (
     decode_sync,
 )
 from bip.config.settings import CollectorSettings
+from bip.contracts.blockchain import get_chain
 from bip.contracts.events import EvmLog
 from bip.contracts.provenance import Finality
 from bip.contracts.transfers import TokenStandard
@@ -47,6 +48,16 @@ from bip.rpc.transport import TransportError
 
 CHAIN = "ethereum"
 STATS_CURSOR_KEY = "collector:ethereum:token_stats_block"
+
+
+def stats_cursor_key(chain: str) -> str:
+    """Per-chain token-stats cursor; Ethereum keeps its historical key."""
+    return STATS_CURSOR_KEY if chain == CHAIN else f"collector:{chain}:token_stats_block"
+
+
+def network_of(chain: str) -> str:
+    """Network name stored with transactions (ethereum/base/bnb: mainnet, arbitrum: one)."""
+    return get_chain(chain).network
 """Highest block already counted in ``token_stats``; a rescan never counts a block twice."""
 IN_CHUNK = 400
 
@@ -57,7 +68,7 @@ def persist_transaction(repo: Repository, parsed: eth.ParsedTransaction) -> bool
     return repo.store_transaction(
         tx,
         extras={
-            "network": "mainnet",
+            "network": network_of(tx.chain),
             "block_hash": tx.block_hash,
             "finality": Finality.FINALIZED.value,
             "parse_status": "complete",
@@ -96,7 +107,11 @@ class EventFeeds:
         repo: Repository,
         cfg: CollectorSettings,
         record_gap: Callable[[int, int, str], None] | None = None,
+        *,
+        chain: str = CHAIN,
     ) -> None:
+        self._chain = chain
+        self._stats_key = stats_cursor_key(chain)
         self._repo = repo
         self._cfg = cfg
         self._gap: Callable[[int, int, str], None] = record_gap or _no_gap
@@ -124,7 +139,9 @@ class EventFeeds:
     ) -> EvmLog | None:
         """Parse a log and require it to belong to the canonical block the collector read."""
         try:
-            lg = eth.parse_log(raw, src, block_time=None, finality=Finality.FINALIZED)
+            lg = eth.parse_log(
+                raw, src, block_time=None, finality=Finality.FINALIZED, chain=self._chain
+            )
         except ParseError:
             m["rejected"] += 1
             return None
@@ -155,6 +172,7 @@ class EventFeeds:
                 block_time=header.timestamp,
                 src=rsrc,
                 finality=Finality.FINALIZED,
+                chain=self._chain,
             )
         except ParseError:
             m["rejected"] += 1
@@ -205,7 +223,7 @@ class EventFeeds:
             with self._repo.transaction() as conn:
                 known = conn.execute(
                     select(pe.c.id).where(
-                        pe.c.chain == CHAIN,
+                        pe.c.chain == self._chain,
                         pe.c.tx_id == lg.tx_hash,
                         pe.c.log_index == lg.log_index,
                     )
@@ -224,7 +242,7 @@ class EventFeeds:
             with self._repo.transaction() as conn:
                 conn.execute(
                     insert(pe).values(
-                        chain=CHAIN,
+                        chain=self._chain,
                         protocol=pool.protocol,
                         factory=pool.factory,
                         pool=pool.pool,
@@ -254,7 +272,7 @@ class EventFeeds:
         with self._repo.transaction() as conn:
             rows = conn.execute(
                 select(pe.c.token0, pe.c.token1, pe.c.pool).where(
-                    pe.c.chain == CHAIN, pe.c.factory.in_(self._trusted)
+                    pe.c.chain == self._chain, pe.c.factory.in_(self._trusted)
                 )
             ).all()
         pools_of: dict[str, set[str]] = {}
@@ -282,7 +300,7 @@ class EventFeeds:
         m["token_logs_found"] = len(found)
         pool_tokens = self._pool_tokens()
         over_before = m["token_transfers_over_cap"]
-        counted_through = int(self._repo.get_meta(STATS_CURSOR_KEY) or -1)
+        counted_through = int(self._repo.get_meta(self._stats_key) or -1)
         seen: dict[str, _TokenSeen] = {}
         stored = 0
         for raw, src in found:
@@ -402,7 +420,7 @@ class EventFeeds:
                 known.update(
                     str(x)
                     for x in conn.execute(
-                        select(ts.c.token).where(ts.c.chain == CHAIN, ts.c.token.in_(chunk))
+                        select(ts.c.token).where(ts.c.chain == self._chain, ts.c.token.in_(chunk))
                     ).scalars()
                 )
         fresh = sorted(
@@ -432,7 +450,7 @@ class EventFeeds:
                 s = seen[token]
                 conn.execute(
                     update(ts)
-                    .where(ts.c.chain == CHAIN, ts.c.token == token)
+                    .where(ts.c.chain == self._chain, ts.c.token == token)
                     .values(
                         transfers_seen=ts.c.transfers_seen + s.count,
                         last_seen_block=schema_greatest(ts, s.last_block),
@@ -442,7 +460,7 @@ class EventFeeds:
                 s = seen[token]
                 conn.execute(
                     insert(ts).values(
-                        chain=CHAIN,
+                        chain=self._chain,
                         token=token,
                         first_seen_block=s.first_block,
                         first_seen_at=headers[s.first_block].timestamp,
@@ -453,18 +471,18 @@ class EventFeeds:
                 )
             m_table = schema.app_metadata
             if (
-                conn.execute(select(m_table.c.key).where(m_table.c.key == STATS_CURSOR_KEY)).first()
+                conn.execute(select(m_table.c.key).where(m_table.c.key == self._stats_key)).first()
                 is None
             ):
                 conn.execute(
                     insert(m_table).values(
-                        key=STATS_CURSOR_KEY, value=str(counted_through), updated_at=utcnow()
+                        key=self._stats_key, value=str(counted_through), updated_at=utcnow()
                     )
                 )
             else:
                 conn.execute(
                     update(m_table)
-                    .where(m_table.c.key == STATS_CURSOR_KEY)
+                    .where(m_table.c.key == self._stats_key)
                     .values(value=str(counted_through), updated_at=utcnow())
                 )
         m["new_tokens"] = len(fresh)
@@ -488,7 +506,7 @@ class EventFeeds:
                 for x in conn.execute(
                     select(pe.c.pool)
                     .where(
-                        pe.c.chain == CHAIN,
+                        pe.c.chain == self._chain,
                         pe.c.protocol == "v2_like",
                         pe.c.factory.in_(self._trusted),
                     )
@@ -526,7 +544,7 @@ class EventFeeds:
             with self._repo.transaction() as conn:
                 known = conn.execute(
                     select(pr.c.id).where(
-                        pr.c.chain == CHAIN,
+                        pr.c.chain == self._chain,
                         pr.c.tx_id == lg.tx_hash,
                         pr.c.log_index == lg.log_index,
                     )
@@ -539,7 +557,7 @@ class EventFeeds:
             with self._repo.transaction() as conn:
                 conn.execute(
                     insert(pr).values(
-                        chain=CHAIN,
+                        chain=self._chain,
                         pool=pool,
                         tx_id=lg.tx_hash,
                         log_index=lg.log_index,

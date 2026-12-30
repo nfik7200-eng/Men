@@ -87,6 +87,22 @@ EDITABLE: tuple[EditableSetting, ...] = (
         "An installed model tag; BIP never pulls models.",
     ),
     EditableSetting(
+        "ai.optional_ollama_model",
+        _AI,
+        "Optional Ollama model",
+        "text",
+        "An extra installed model tag, such as the trained BIP tool-calling model. It is used "
+        "only while the switch below is on.",
+    ),
+    EditableSetting(
+        "ai.use_optional_ollama_model",
+        _AI,
+        "Use the optional Ollama model",
+        "bool",
+        "Off keeps the default Ollama model. On makes research use the optional model instead. "
+        "Restart the API to apply.",
+    ),
+    EditableSetting(
         "ai.api_base_url", _AI, "OpenAI-compatible base URL", "text", "An https endpoint."
     ),
     EditableSetting("ai.api_model", _AI, "OpenAI-compatible model", "text", "Model name."),

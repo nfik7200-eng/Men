@@ -34,6 +34,7 @@ from typing import Any
 
 from sqlalchemy import func, insert, select, update
 
+from bip.contracts.blockchain import is_evm_chain
 from bip.db import schema
 from bip.db.errors import RecordNotFoundError
 from bip.db.repository import Repository
@@ -491,7 +492,7 @@ def consistency_checks(registry: Registry, results: list[ProviderResult], now: d
 
 def historical_coverage(chain: str, latest: dict[str, J]) -> J:
     h = latest.get("historical_block")
-    recent = latest.get("latest_block" if chain == "ethereum" else "finalized_block")
+    recent = latest.get("latest_block" if is_evm_chain(chain) else "finalized_block")
     archive = "archive_capability_unverified"
     if h is None or h["status"] == "not_tested":
         label = (
