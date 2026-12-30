@@ -10,6 +10,7 @@ import { EmptyState, ErrorState, FieldError, Loading, PageHeader, Panel, Pill, S
 import { chainLabel } from "../lib/address";
 import { fmtBytes, fmtInt, fmtTime, humanize } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { LakeVisual, SystemVisual } from "../viz/SystemVisual";
 import { DataOriginBanner } from "../components/intel";
 
 const STATUS_TONE: Record<SystemHealth["status"], Tone> = { ok: "ok", degraded: "warn", critical: "bad" };
@@ -131,6 +132,7 @@ function Report({ h, reload }: { h: SystemHealth; reload: () => void }) {
   const disk = h.disk;
   return (
     <div className="stack disc">
+      <SystemVisual h={h} />
       <Panel title="Overall status" aside={<button type="button" className="btn" onClick={reload}>Refresh</button>}>
         <div className="row-inline">
           <Pill tone={STATUS_TONE[h.status] ?? "idle"}>{h.status}</Pill>
@@ -293,6 +295,7 @@ function LakePanel() {
             Stored transactions and transfers copied into Silver Parquet files, partitioned by chain and day. Scheduled export is{" "}
             {lake.data.export_enabled ? "on" : "off (switch it on in Setup)"}. Data origin: {lake.data.data_origin.replace(/_/g, " ")}.
           </p>
+          <LakeVisual lake={lake.data} />
           <DataTable
             caption="Lake tables"
             rows={lake.data.tables}

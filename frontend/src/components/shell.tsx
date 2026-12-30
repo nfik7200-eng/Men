@@ -6,8 +6,9 @@ import type { Health } from "../api/types";
 import { onAlertsChanged } from "../lib/alertsSync";
 import { useApi, type ApiState } from "../lib/useApi";
 import { Pill } from "./ui";
+import { NavIcon } from "../viz/icons";
 
-export type NavItem = { to: string; label: string; heading: string };
+export type NavItem = { to: string; label: string; heading: string; preview?: boolean };
 export type NavGroup = { label: string; items: NavItem[] };
 
 /** Grouped navigation (owner-approved 2026-11-06, regrouped 2026-12-01). `label` is the short menu text; `heading` the page h1. */
@@ -28,6 +29,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/wallets", label: "Wallets", heading: "Wallet Intelligence" },
       { to: "/flows", label: "Flows", heading: "Capital Flows" },
       { to: "/graph", label: "Graph", heading: "Relationship Graph" },
+      { to: "/connections", label: "Connections", heading: "Connections Graph" },
       { to: "/clusters", label: "Clusters", heading: "Wallet clusters" },
       { to: "/explorer", label: "Explorer", heading: "Temporal Explorer" },
     ],
@@ -40,6 +42,15 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/opportunities", label: "Opportunities", heading: "Opportunities" },
       { to: "/attribution", label: "Attribution", heading: "Attribution" },
       { to: "/strategies", label: "Strategies", heading: "Strategies & Trackers" },
+    ],
+  },
+  {
+    label: "Classification",
+    items: [
+      { to: "/classification", label: "Classification", heading: "Classification", preview: true },
+      { to: "/classification/labels", label: "Label search", heading: "Label search", preview: true },
+      { to: "/classification/entity", label: "Entity labels", heading: "Entity classification", preview: true },
+      { to: "/classification/unknown", label: "Unknown discovery", heading: "Unknown discovery", preview: true },
     ],
   },
   {
@@ -214,11 +225,14 @@ export function Sidebar({ search }: { search?: ReactNode }) {
                   <li key={item.to}>
                     <NavLink
                       to={item.to}
-                      end={item.to === "/"}
+                      end={item.to === "/" || item.to === "/classification"}
                       className="nav-link"
+                      {...(item.preview ? { "aria-label": item.label } : {})}
                       {...(item.to === "/alerts" && unreadAlerts ? { "aria-describedby": badgeId } : {})}
                     >
-                      {item.label}
+                      <NavIcon to={item.to} />
+                      <span className="nav-text">{item.label}</span>
+                      {item.preview ? <span className="nav-preview" aria-hidden="true" title="Preview: not yet backed by the API">Preview</span> : null}
                     </NavLink>
                     {item.to === "/alerts" && unreadAlerts ? (
                       <>

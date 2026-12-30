@@ -9,6 +9,7 @@ import { ErrorState, Loading, PageHeader, Panel, Pill, type Tone } from "../comp
 import { chainLabel } from "../lib/address";
 import { fmtTime, humanize } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { ProvidersVisual } from "../viz/ProvidersVisual";
 import { ProviderIntelligence } from "./ProviderIntel";
 
 export const lifecycleTone: Record<Lifecycle, Tone> = {
@@ -211,6 +212,7 @@ export default function Providers() {
       {providers.status === "error" ? <ErrorState error={providers.error} onRetry={providers.reload} /> : null}
       {providers.status === "ready" ? (
         <>
+          <ProvidersVisual providers={providers.data} />
           <Panel title="Providers by state">
             <StackedBar label="Providers by state" segments={providerStateSegments(providers.data)} />
           </Panel>

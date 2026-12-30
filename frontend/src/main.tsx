@@ -7,6 +7,9 @@ import "@fontsource/atkinson-hyperlegible-next/400.css";
 import "@fontsource/atkinson-hyperlegible-next/600.css";
 import "@fontsource/atkinson-hyperlegible-mono/400.css";
 import "./styles.css";
+import "./styles/redesign.css";
+import "./styles/visual.css";
+import "./styles/visual3.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root element");

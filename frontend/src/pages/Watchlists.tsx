@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import type { Watchlist } from "../api/types";
 import { RoleHint } from "../auth/RoleHint";
@@ -9,6 +10,7 @@ import { EmptyState, ErrorState, FieldError, Loading, PageHeader, Panel, Pill } 
 import { CHAINS, chainLabel, validateAddress } from "../lib/address";
 import { fmtTime, humanize } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { WatchlistEntryCards, WatchlistsVisual } from "../viz/WatchlistsVisual";
 
 const message = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
 
@@ -161,6 +163,7 @@ function WatchlistDetail({ id, onDeleted, onChanged }: { id: number; onDeleted: 
               <p className="note">Analysis reads stored observations only; it makes no network requests and does not retrieve new activity.</p>
             </section>
           ) : null}
+          <WatchlistEntryCards entries={shown} />
           <DataTable
             caption={`Entries of ${w.name}`}
             rows={shown}
@@ -171,6 +174,7 @@ function WatchlistDetail({ id, onDeleted, onChanged }: { id: number; onDeleted: 
               { key: "chain", header: "Chain", priority: 2, render: (e) => chainLabel(e.chain) },
               { key: "note", header: "Note", priority: 2, render: (e) => e.note ?? <span className="muted">—</span> },
               { key: "added", header: "Added", priority: 3, render: (e) => fmtTime(e.added_at) },
+              { key: "graph", header: "", priority: 2, render: (e) => <Link to={`/connections?chain=${encodeURIComponent(e.chain)}&address=${encodeURIComponent(e.address)}`}>View in Graph</Link> },
               {
                 key: "rm", header: "", priority: 2, render: (e) => (
                   <button type="button" className="btn btn-small" onClick={() => void remove(e.id)} aria-label={`Remove ${e.address}`} disabled={!canEdit.allowed} title={canEdit.reason}>
@@ -215,6 +219,7 @@ export default function Watchlists() {
   return (
     <>
       <PageHeader title="Watchlists" lede="Addresses you want BIP to follow. Stored in the local database." />
+      {lists.status === "ready" ? <WatchlistsVisual lists={lists.data} /> : null}
       <div className="grid grid-side">
         <div className="stack">
           <Panel title="New watchlist">

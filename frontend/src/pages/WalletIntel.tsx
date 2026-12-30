@@ -290,6 +290,7 @@ export default function WalletIntel({ chain, address, refreshKey, showOrigin = t
           <div className="page-actions intel-links">
             <Link className="btn" to={`/flows${q}`}>Capital flows</Link>
             <Link className="btn" to={`/graph${q}`}>Relationship graph</Link>
+            <Link className="btn" to={`/connections${q}`}>View in Graph</Link>
           </div>
           <Panel title="Behaviour (descriptive rules)">
             {behaviour.status === "loading" ? <Loading /> : null}

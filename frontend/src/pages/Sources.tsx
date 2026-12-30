@@ -9,6 +9,7 @@ import { ExternalLink } from "../components/ExternalLink";
 import { ErrorState, Loading, PageHeader, Panel, Pill } from "../components/ui";
 import { fmtTime } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { SourcesVisual } from "../viz/SourcesVisual";
 
 const errText = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
 const NOTE = "Provider-reported: what the provider answered, not independently verified by BIP.";
@@ -342,6 +343,7 @@ export default function Sources() {
         title="Data sources"
         lede="Prices, explorer lookups, BigQuery and query results from the keyed providers you set up. Everything here is what a provider reported, not independently verified."
       />
+      <SourcesVisual />
       <div className="stack">
         <Integrations />
         <PricesPanel />

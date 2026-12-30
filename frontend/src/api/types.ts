@@ -1737,3 +1737,31 @@ export interface WorthyWalletsReport {
     errors: string[];
   };
 }
+// Visual Connections Graph (GET /graph/connections)
+export type ConnectionNode = {
+  id: string; address: string; short_label: string; chain: string;
+  kind: "wallet" | "entity" | "exchange" | "bot" | "token" | "contract" | string;
+  entity_kind: string | null; labels: string[]; watched: boolean; tx_count: number; volume: number;
+  risk_or_role: string | null; degree: number; depth: number; focus: boolean;
+};
+export type ConnectionEdge = {
+  id: string; source: string; target: string; chain: string;
+  kind: "transfer" | "funding_source" | "cluster" | "entity_member" | "token_interaction" | "co_spent" | string;
+  edge_type: string; directed: boolean; weight: number; tx_count: number; total_value: number;
+  evidence_count: number; confidence: number | null; basis: string | null; assets: string[]; notes: string[];
+};
+export type ConnectionsGraph = IntelEnvelope & {
+  mode: "overview" | "focus" | "unresolved";
+  focus: { id: string; chain: string; address: string } | null;
+  focus_found: boolean | null;
+  matches: { chain: string; address: string; matched: string }[];
+  chain: string; depth: number; edge_types: string[]; min_weight: number;
+  limits: { max_nodes: number; max_edges: number };
+  truncation: { nodes_truncated: boolean; edges_truncated: boolean };
+  counts: { nodes: number; edges: number; candidate_edges: number; watched_nodes: number; by_node_kind: Record<string, number>; by_edge_kind: Record<string, number> };
+  nodes: ConnectionNode[]; edges: ConnectionEdge[]; statement: string; elapsed_ms: number;
+};
+export type ConnectionsQuery = {
+  chain?: string; address?: string; q?: string; entity_id?: number; depth?: number;
+  edge_types?: string; min_weight?: number; limit?: number; max_edges?: number;
+};

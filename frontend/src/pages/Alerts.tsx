@@ -12,6 +12,7 @@ import { CHAINS, chainLabel } from "../lib/address";
 import { fmtInt, fmtTime } from "../lib/format";
 import { notifyAlertsChanged } from "../lib/alertsSync";
 import { useApi } from "../lib/useApi";
+import { AlertRows, AlertsVisual } from "../viz/AlertsVisual";
 
 const PAGE_SIZE = 25;
 const message = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
@@ -84,6 +85,7 @@ function AlertList() {
             </EmptyState>
           ) : (
             <>
+              <AlertRows items={alerts.data.items} />
               <DataTable
                 caption="Alerts"
                 rows={alerts.data.items}
@@ -291,6 +293,7 @@ export default function Alerts() {
   return (
     <>
       <PageHeader title="Alerts" lede="Notices raised when a new signal matches an enabled rule. Reading an alert changes nothing about the signal." />
+      <AlertsVisual />
       <div className="stack disc">
         <AlertList />
         <Rules />

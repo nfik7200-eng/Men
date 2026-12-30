@@ -91,8 +91,10 @@ export const REVIEW_STATES: ReviewState[] = [
 ];
 
 /** Analyst review state of a candidate. "confirmed" means a person judged it a real finding of its kind, not that it is a verified fact. */
-export function ReviewStatePill({ state }: { state: ReviewState }) {
-  return <Pill tone={REVIEW_TONE[state] ?? "idle"}>{`review: ${humanLabel(state)}`}</Pill>;
+export function ReviewStatePill({ state }: { state: ReviewState | null | undefined }) {
+  // The ranked feed (/discovery/feed) does not include review_state; treat a missing state as "new".
+  const st: ReviewState = state ?? "new";
+  return <Pill tone={REVIEW_TONE[st] ?? "idle"}>{`review: ${humanLabel(st)}`}</Pill>;
 }
 
 const CLASS_TONE: Record<EvidenceClass, Tone> = { observed: "ok", reviewed: "ok", statistical: "warn", heuristic: "warn", hypothesis: "warn" };

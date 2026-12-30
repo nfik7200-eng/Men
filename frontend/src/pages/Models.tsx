@@ -8,6 +8,7 @@ import { humanLabel } from "../components/discovery";
 import { ErrorState, FieldError, Loading, PageHeader, Panel, Pill } from "../components/ui";
 import { fmtTime } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { ModelsVisual } from "../viz/ModelsVisual";
 
 const SCORER_TEXT: Record<string, string> = {
   rule_score: "Rule score (baseline)",
@@ -116,6 +117,7 @@ export default function Models() {
   return (
     <>
       <PageHeader title="Models" lede="How candidates are ranked for review, and how well each ranker does against human decisions." />
+      <ModelsVisual status={status.status === "ready" ? status.data : null} latest={latest} />
       <div className="stack">
         <Panel title="Candidate ranking">
           {status.status === "loading" ? <Loading /> : null}

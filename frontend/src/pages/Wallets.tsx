@@ -9,6 +9,7 @@ import { EmptyState, ErrorState, FieldError, Loading, Mono, PageHeader, Panel, P
 import { CHAINS, chainLabel, validateAddress } from "../lib/address";
 import { fmtInt, fmtTime, humanize, shortId } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { StoredWalletsVisual, WorthyVisual } from "../viz/WalletsVisual";
 
 export function WalletSearch() {
   const navigate = useNavigate();
@@ -113,6 +114,7 @@ function WorthyWalletsPanel() {
       {worthy.status === "error" ? <ErrorState error={worthy.error} onRetry={worthy.reload} /> : null}
       {worthy.status === "ready" ? (
         <>
+          <WorthyVisual report={worthy.data} />
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
             <Pill tone="ok">ELITE: {fmtInt(worthy.data.tier_counts.ELITE ?? 0)}</Pill>
             <Pill tone="info">WORTHY: {fmtInt(worthy.data.tier_counts.WORTHY ?? 0)}</Pill>
@@ -190,6 +192,7 @@ export default function Wallets() {
       </Panel>
       <WorthyWalletsPanel />
       <Panel title="Wallets with stored data">
+        <StoredWalletsVisual />
         {wallets.status === "loading" ? <Loading /> : null}
         {wallets.status === "error" ? <ErrorState error={wallets.error} onRetry={wallets.reload} /> : null}
         {wallets.status === "ready" && wallets.data.total === 0 ? (

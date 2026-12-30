@@ -7,12 +7,12 @@ import { useCan } from "../auth/useAuth";
 import { DataOriginBanner } from "../components/intel";
 import { EmptyState, ErrorState, Loading, Mono, PageHeader, Panel, Pill } from "../components/ui";
 import { shortId } from "../lib/format";
+import { ClusterGraph } from "../viz/ClusterGraph";
+import { EmptyArt, Icon } from "../viz/icons";
+import { ProportionBar } from "../viz/charts";
 import { useApi } from "../lib/useApi";
 
 type Level = "probable" | "strong";
-const STRONG = "#3987e5";
-const HYPO = "#9c8cf0";
-const FLOW = "#8a94a6";
 const RULE_TEXT: Record<string, string> = {
   deposit_reuse: "paid the same exchange-like deposit address",
   shared_funder: "first funded by the same wallet",
@@ -41,45 +41,6 @@ export function layoutBubbles(clusters: ClusterSummary[], width: number, height:
     const dist = i === 0 ? 0 : 46 * Math.sqrt(i) + r;
     return { id: c.id, x: width / 2 + dist * Math.cos(i * golden), y: height / 2 + dist * Math.sin(i * golden), r };
   });
-}
-
-function ClusterMap({ data, selected, onSelect }: { data: ClustersOverview; selected: string | null; onSelect: (id: string) => void }) {
-  const W = 720, H = 460;
-  const bubbles = layoutBubbles(data.clusters, W, H);
-  const at = new Map(bubbles.map((b) => [b.id, b]));
-  const between = data.flows.filter((f) => f.source_is_cluster && f.target_is_cluster && !f.intra_cluster);
-  return (
-    <figure className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${data.clusters.length} wallet clusters`} style={{ width: "100%", maxHeight: 480 }}>
-        {between.map((f, i) => {
-          const a = at.get(f.source), b = at.get(f.target);
-          if (!a || !b) return null;
-          return (
-            <line key={`f${i}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={FLOW} strokeOpacity={0.6} strokeWidth={1 + Math.log2(1 + f.count)}>
-              <title>{`${f.count} transfer(s)${f.amount ? `, ${f.amount}` : ""}`}</title>
-            </line>
-          );
-        })}
-        {data.clusters.map((c) => {
-          const b = at.get(c.id);
-          if (!b) return null;
-          const isSel = c.id === selected;
-          return (
-            <g key={c.id} role="button" tabIndex={0} aria-label={`Cluster of ${c.size} wallets`} onClick={() => onSelect(c.id)}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onSelect(c.id); }} style={{ cursor: "pointer" }}>
-              <circle cx={b.x} cy={b.y} r={b.r} fill={c.basis === "statistical_signal" ? STRONG : HYPO} fillOpacity={isSel ? 0.9 : 0.55}
-                stroke={isSel ? "currentColor" : "none"} strokeWidth={2} />
-              <text x={b.x} y={b.y + 4} textAnchor="middle" fontSize={12} fill="currentColor">{c.size}</text>
-            </g>
-          );
-        })}
-      </svg>
-      <figcaption className="muted">
-        Bubble size = wallets in the cluster. <span style={{ color: STRONG }}>●</span> has a strong link (statistical signal),{" "}
-        <span style={{ color: HYPO }}>●</span> medium links only (hypothesis). Lines = transfers between clusters.
-      </figcaption>
-    </figure>
-  );
 }
 
 function flowLabel(f: ClusterFlow, chain: string) {
@@ -131,6 +92,52 @@ function Detail({ chain, id, level }: { chain: string; id: string; level: Level 
         </>
       ) : null}
     </section>
+  );
+}
+
+
+/** Visual summary of the cluster overview: counts, link rules and movement classes as tiles and bars. */
+function ClusterSummaryStrip({ data }: { data: ClustersOverview }) {
+  const sizes = data.clusters.map((c) => c.size);
+  const wallets = sizes.reduce((a, b) => a + b, 0);
+  const strong = data.clusters.filter((c) => c.basis === "statistical_signal").length;
+  const rules = Object.entries(data.links_by_rule).filter(([, v]) => v > 0);
+  const ruleMax = Math.max(1, ...rules.map(([, v]) => v));
+  const moves = Object.entries(data.class_totals).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const moveTotal = moves.reduce((a, [, v]) => a + v, 0);
+  return (
+    <div className="cg-strip">
+      <div className="kpi-row cg-kpis">
+        <div className="kpi" title="Clusters found"><span className="kpi-icon viz-fg-accent"><Icon name="clusters" size={18} /></span><span className="kpi-value">{data.clusters_total}</span><span className="kpi-label">Clusters</span></div>
+        <div className="kpi" title="Wallets inside clusters"><span className="kpi-icon viz-fg-info"><Icon name="wallets" size={18} /></span><span className="kpi-value">{wallets}</span><span className="kpi-label">Wallets grouped</span></div>
+        <div className="kpi" title="Clusters with at least one strong link"><span className="kpi-icon viz-fg-ok"><Icon name="shield" size={18} /></span><span className="kpi-value">{strong}</span><span className="kpi-label">Statistical signal</span></div>
+        <div className="kpi" title="Largest cluster"><span className="kpi-icon viz-fg-violet"><Icon name="graph" size={18} /></span><span className="kpi-value">{sizes.length ? Math.max(...sizes) : 0}</span><span className="kpi-label">Largest cluster</span></div>
+        <div className="kpi" title="Exchange-like deposit addresses detected"><span className="kpi-icon viz-fg-warn"><Icon name="deposit" size={18} /></span><span className="kpi-value">{data.deposit_addresses}</span><span className="kpi-label">Deposit addresses</span></div>
+      </div>
+      <div className="cg-bars">
+        <div className="cg-bar-block">
+          <span className="cg-bar-title">Links by rule</span>
+          <ul className="hbar-list">
+            {rules.map(([k, v]) => (
+              <li key={k} title={RULE_TEXT[k] ?? k}>
+                <span className="hbar-label">{k.replace(/_/g, " ")}</span>
+                <span className="hbar-track"><span className={"hbar-fill hbar-w-" + Math.round((v / ruleMax) * 20)} /></span>
+                <span className="hbar-value">{v}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div className="cg-bar-block">
+          <span className="cg-bar-title">Movements · {moveTotal}</span>
+          <ProportionBar label="Movements" segments={moves.map(([k, v], i) => ({ key: k, label: CLASS_TEXT[k] ?? k, value: v, tone: (["accent", "info", "violet", "warn", "ok", "bad", "idle"] as const)[i % 7] ?? "idle" }))} />
+          <ul className="legend-dots">
+            {moves.map(([k, v], i) => (
+              <li key={k}><i className={"dot dot-" + ((["accent", "info", "violet", "warn", "ok", "bad", "idle"] as const)[i % 7] ?? "idle")} /> {CLASS_TEXT[k] ?? k} <b>{v}</b></li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -213,14 +220,25 @@ export default function Clusters() {
                 {Object.entries(data.data.class_totals).filter(([, v]) => v > 0).map(([k, v]) => `${v} ${CLASS_TEXT[k] ?? k}`).join(", ") || "none"}.
               </p>
               {data.data.clusters.length === 0 ? (
-                <EmptyState title="No clusters yet">Not enough linked wallets in the stored data. Fetch more history around a wallet below.</EmptyState>
-              ) : (
-                <div className="graph-layout">
-                  <ClusterMap data={data.data} selected={selected} onSelect={setSelected} />
-                  <aside className="graph-details">
-                    {selected ? <Detail chain={chain} id={selected} level={level} /> : <p className="muted">Select a bubble to see its wallets and the evidence.</p>}
-                  </aside>
+                <div className="illustrated-empty">
+                  <EmptyArt kind="clusters" />
+                  <EmptyState title="No clusters yet">Not enough linked wallets in the stored data. Fetch more history around a wallet below.</EmptyState>
                 </div>
+              ) : (
+                <>
+                  <ClusterSummaryStrip data={data.data} />
+                  <div className="graph-layout cg-layout">
+                    <ClusterGraph data={data.data} chain={chain} selected={selected} onSelect={setSelected} />
+                    <aside className="graph-details">
+                      {selected ? <Detail chain={chain} id={selected} level={level} /> : (
+                        <div className="cg-hint">
+                          <EmptyArt kind="clusters" />
+                          <p className="muted">Select a cluster to see its wallets and the evidence.</p>
+                        </div>
+                      )}
+                    </aside>
+                  </div>
+                </>
               )}
               {data.data.refused_merges.length ? (
                 <p role="note" className="muted">

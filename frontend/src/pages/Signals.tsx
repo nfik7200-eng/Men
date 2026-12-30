@@ -12,6 +12,7 @@ import { EmptyState, ErrorState, Loading, PageHeader, Panel } from "../component
 import { CHAINS, chainLabel } from "../lib/address";
 import { fmtInt, fmtTime } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { SignalRows, SignalsVisual } from "../viz/SignalsVisual";
 
 const PAGE_SIZE = 25;
 const STATUSES: SignalStatus[] = ["open", "dismissed", "promoted", "invalidated", "expired"];
@@ -166,6 +167,10 @@ export default function Signals() {
   const catalogue = useApi(api.detectors);
   const key = JSON.stringify([filters, offset]);
   const data = useApi(() => load(filters, offset), [key]);
+  // Keep the last known discovery time so the summary does not refetch while the list reloads.
+  const [lastRun, setLastRun] = useState("");
+  const seenRun = data.data?.freshness?.last_run_at ?? "";
+  if (seenRun && seenRun !== lastRun) setLastRun(seenRun);
 
   const change = (patch: Partial<Filters>) => {
     setFilters((f) => ({ ...f, ...patch }));
@@ -182,6 +187,7 @@ export default function Signals() {
         lede="Candidates ranked by score. A signal is a statistical or observational lead over data BIP already stored. It is not a finding and not attribution."
       />
       {data.status === "ready" ? <DataOriginBanner origin={data.data.page.data_origin} /> : null}
+      <SignalsVisual refreshKey={lastRun} />
       <div className="stack disc">
         {data.status === "ready" ? <FreshnessPanel freshness={data.data.freshness} scope={data.data.scope} /> : null}
         <RunDiscovery onDone={data.reload} />
@@ -268,6 +274,7 @@ function Results({ loaded, filtered, offset, onPage }: { loaded: Loaded; filtere
   const last = offset + page.items.length;
   return (
     <>
+      <SignalRows items={page.items} />
       <DataTable
         caption="Signals"
         rows={page.items}

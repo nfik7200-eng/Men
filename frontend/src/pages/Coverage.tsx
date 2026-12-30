@@ -12,6 +12,7 @@ import { EmptyState, ErrorState, FieldError, Loading, PageHeader, Panel, Pill, t
 import { chainLabel } from "../lib/address";
 import { fmtInt, fmtTime } from "../lib/format";
 import { useApi } from "../lib/useApi";
+import { CoverageVisual } from "../viz/CoverageVisual";
 import { ExpansionPanel, RunHistoryPanel } from "./coverage/ExpansionPanels";
 
 type Chain = "ethereum" | "solana";
@@ -284,6 +285,7 @@ export default function Coverage() {
         lede="What BIP has read, how far behind it is, and what it cannot see. Missing data is never shown as zero."
       />
       {catalogue.status === "ready" ? <DataOriginBanner origin={catalogue.data.data_origin} /> : null}
+      <CoverageVisual catalogue={catalogue.status === "ready" ? catalogue.data : null} />
       <div className="stack disc">
         <CollectorPanel chain="ethereum" />
         <CollectorPanel chain="solana" />

@@ -5,6 +5,7 @@ import { ApiError, api } from "../api/client";
 import type { ChainStatus } from "../api/types";
 import { ErrorState, FieldError, Loading, Mono, PageHeader, Panel, Pill } from "../components/ui";
 import { chainLabel } from "../lib/address";
+import { ChainIcon, StatusGlyph } from "../viz/icons";
 import { fmtInt, fmtTime, shortId } from "../lib/format";
 import { useApi } from "../lib/useApi";
 import { chainStateLabel, chainTone } from "./Overview";
@@ -31,6 +32,20 @@ function ChainPanel({ c, onChange }: { c: ChainStatus; onChange: () => void }) {
 
   return (
     <Panel title={chainLabel(c.chain)}>
+      <div className={"chain-hero chain-card-" + chainTone(c)}>
+        <ChainIcon chain={c.chain} size={40} />
+        <div className="chain-metric">
+          <span className="chain-metric-value">{obs ? fmtInt((c.position_kind === "block" ? obs.head_block : obs.head_slot) ?? 0) : "—"}</span>
+          <span className="chain-metric-label">Latest {unit}</span>
+        </div>
+        <div className="chain-metric">
+          <span className="chain-metric-value">{fmtInt(c.transactions_stored)}</span>
+          <span className="chain-metric-label">Transactions stored</span>
+        </div>
+        <div className="chain-hero-status">
+          <StatusGlyph tone={chainTone(c)} label={chainStateLabel(c)} />
+        </div>
+      </div>
       <dl className="kv" aria-label="Network and head">
         <dt>Network</dt>
         <dd>

@@ -8,6 +8,10 @@ import { chainLabel } from "../lib/address";
 import { deriveAttention } from "../lib/attention";
 import { fmtInt, fmtTime, humanize } from "../lib/format";
 import { useApi, type ApiState } from "../lib/useApi";
+import { ChainIcon, EmptyArt, Icon, StatusGlyph } from "../viz/icons";
+import { ProportionBar } from "../viz/charts";
+import { ClusterGraph } from "../viz/ClusterGraph";
+
 
 /** What useApi returns: the request state plus its retry. */
 type Loaded<T> = ApiState<T> & { reload: () => void };
@@ -88,12 +92,23 @@ function ChainBand({ c }: { c: ChainStatus }) {
     ? (c.position_kind === "block" ? c.latest_observation.head_block : c.latest_observation.head_slot)
     : undefined;
   return (
-    <Panel title={chainLabel(c.chain)} aside={<Pill tone={chainTone(c)}>{chainStateLabel(c)}</Pill>} className="band">
-      <dl className="kv">
-        <dt>Head {c.position_kind}</dt>
-        <dd className="num">{head === undefined ? "Not retrieved" : head === null ? "—" : fmtInt(head)}</dd>
-        <dt>Transactions stored</dt>
-        <dd className="num">{fmtInt(c.transactions_stored)}</dd>
+    <Panel title={chainLabel(c.chain)} aside={<Pill tone={chainTone(c)}>{chainStateLabel(c)}</Pill>} className={"band chain-card chain-card-" + chainTone(c)}>
+      <div className="chain-card-head">
+        <ChainIcon chain={c.chain} size={28} />
+        <StatusGlyph tone={chainTone(c)} label={chainStateLabel(c)} />
+        <span className="muted chain-card-state">{c.network}</span>
+      </div>
+      <div className="chain-metrics">
+        <div className="chain-metric">
+          <span className="chain-metric-value">{head === undefined ? "Not retrieved" : head === null ? "—" : fmtInt(head)}</span>
+          <span className="chain-metric-label">Head {c.position_kind}</span>
+        </div>
+        <div className="chain-metric">
+          <span className="chain-metric-value">{fmtInt(c.transactions_stored)}</span>
+          <span className="chain-metric-label">Transactions stored</span>
+        </div>
+      </div>
+      <dl className="kv chain-kv">
         <dt>Last retrieval</dt>
         <dd className="mono">{fmtTime(c.last_successful_retrieval)}</dd>
       </dl>
@@ -103,22 +118,33 @@ function ChainBand({ c }: { c: ChainStatus }) {
 
 function SystemBand({ health }: { health: Loaded<Health> }) {
   return (
-    <Panel title="System" className="band">
+    <Panel className="band">
       {health.status === "loading" ? <Loading /> : null}
       {health.status === "error" ? <ErrorState error={health.error} onRetry={health.reload} /> : null}
       {health.status === "ready" ? (
-        <dl className="kv">
-          <dt>Database</dt>
-          <dd>
+        <>
+        <div className="chain-card-head">
+          <span className="sys-icon"><Icon name="system" size={20} /></span>
+          <h2>System</h2>
+        </div>
+        <ul className="status-tiles">
+          <li className="status-tile">
+            <StatusGlyph tone={health.data.database === "ok" ? "ok" : "bad"} label={"Database " + sentence(health.data.database)} />
+            <span className="status-tile-label">Database</span>
             <Pill tone={health.data.database === "ok" ? "ok" : "bad"}>{sentence(health.data.database)}</Pill>
-          </dd>
-          <dt>Storage writes</dt>
-          <dd>
+          </li>
+          <li className="status-tile">
+            <StatusGlyph tone={health.data.storage_writes === "allowed" ? "ok" : "bad"} label={"Storage writes " + sentence(health.data.storage_writes)} />
+            <span className="status-tile-label">Storage writes</span>
             <Pill tone={health.data.storage_writes === "allowed" ? "ok" : "bad"}>{sentence(health.data.storage_writes)}</Pill>
-          </dd>
-          <dt>Version</dt>
-          <dd className="mono">{health.data.version}</dd>
-        </dl>
+          </li>
+          <li className="status-tile">
+            <span className="glyph glyph-idle" aria-hidden="true"><Icon name="label" size={16} /></span>
+            <span className="status-tile-label">Version</span>
+            <span className="mono">{health.data.version}</span>
+          </li>
+        </ul>
+        </>
       ) : null}
     </Panel>
   );
@@ -153,6 +179,43 @@ function Verification({ intel }: { intel: Loaded<IntelStatus> }) {
           />
         </>
       ) : null}
+    </Panel>
+  );
+}
+
+
+/** Compact cluster graph preview on the Overview; the full interactive graph lives on the Clusters page. */
+function ClusterPreview() {
+  const eth = useApi(() => api.clusters("ethereum", "probable"));
+  const sol = useApi(() => api.clusters("solana", "probable"));
+  const ready = [eth, sol].filter((s) => s.status === "ready") as (Loaded<import("../api/types").ClustersOverview> & { data: import("../api/types").ClustersOverview })[];
+  const total = ready.reduce((n, s) => n + s.data.clusters_total, 0);
+  return (
+    <Panel title="Cluster graph" aside={<Link to="/clusters" className="panel-link">Open clusters</Link>}>
+      {eth.status === "loading" || sol.status === "loading" ? <Loading label="Loading clusters…" /> : null}
+      
+      <div className="cluster-preview-grid">
+        {([["ethereum", eth], ["solana", sol]] as const).map(([chain, st]) => (
+          <div className="cluster-preview" key={chain}>
+            <div className="cluster-preview-head">
+              <ChainIcon chain={chain} size={20} />
+              <span>{chainLabel(chain)}</span>
+              {st.status === "ready" ? <span className="muted">{fmtInt(st.data.clusters_total)} cluster(s)</span> : null}
+            </div>
+            {st.status === "error" ? <p className="muted" role="status">Cluster data unavailable.</p> : null}
+            {st.status === "ready" ? (
+              st.data.clusters.length === 0 ? (
+                <div className="illustrated-empty illustrated-empty-small"><EmptyArt kind="clusters" /><span className="muted">No clusters yet</span></div>
+              ) : (
+                <ClusterGraph data={st.data} chain={chain} selected={null} onSelect={() => undefined} compact />
+              )
+            ) : null}
+          </div>
+        ))}
+      </div>
+      {ready.length === 2 && total === 0 ? null : (
+        <p className="note">Preview only. Open Clusters to zoom, pan and inspect a cluster. Clusters are statistical signals or hypotheses, never an identity.</p>
+      )}
     </Panel>
   );
 }
@@ -210,14 +273,26 @@ function SummaryBody({ summary, intel }: { summary: DashboardSummary; intel: Loa
       ) : null}
       <div className="grid overview-figures">
         <Panel title="Data held">
-          <Figures
-            label="Data held"
-            items={[
-              { label: "Wallets", value: summary.wallets_stored },
-              { label: "Watchlisted addresses", value: summary.watchlisted_addresses },
-              { label: "Transactions", value: summary.transactions_stored },
-              { label: "Transfers", value: summary.transfers_stored },
-              { label: "Open investigations", value: summary.open_investigations },
+          <dl className="kpi-grid" aria-label="Data held">
+            {[
+              { label: "Wallets", value: summary.wallets_stored, icon: "wallets", tone: "accent" },
+              { label: "Watchlisted addresses", value: summary.watchlisted_addresses, icon: "watchlists", tone: "warn" },
+              { label: "Transactions", value: summary.transactions_stored, icon: "transactions", tone: "info" },
+              { label: "Transfers", value: summary.transfers_stored, icon: "transfers", tone: "violet" },
+              { label: "Open investigations", value: summary.open_investigations, icon: "investigations", tone: "ok" },
+            ].map((k) => (
+              <div className="kpi" key={k.label}>
+                <span className={"kpi-icon viz-fg-" + k.tone}><Icon name={k.icon} size={18} /></span>
+                <dd className="kpi-value">{fmtInt(k.value)}</dd>
+                <dt className="kpi-label">{k.label}</dt>
+              </div>
+            ))}
+          </dl>
+          <ProportionBar
+            label="Stored records"
+            segments={[
+              { key: "tx", label: "Transactions", value: summary.transactions_stored, tone: "info" },
+              { key: "tr", label: "Transfers", value: summary.transfers_stored, tone: "violet" },
             ]}
           />
         </Panel>
@@ -233,6 +308,7 @@ function SummaryBody({ summary, intel }: { summary: DashboardSummary; intel: Loa
           </div>
         </div>
       </div>
+      <ClusterPreview />
       <div className="grid grid-2">
         <Panel title="Recent findings">
           {summary.recent_findings.length === 0 ? (

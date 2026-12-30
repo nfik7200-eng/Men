@@ -39,6 +39,8 @@ import type { BigQueryEstimate, ClusterDetail, ClusterExpand, ClustersOverview, 
   ChainStatus,
   Flows,
   ExplorerGraph,
+  ConnectionsGraph,
+  ConnectionsQuery,
   Graph,
   NodeTrail,
   IntelEnvelope,
@@ -426,6 +428,7 @@ export const api = {
   flows: (chain: string, address: string) => request<Flows>(`/intelligence/flows/${enc(chain)}/${enc(address)}`),
   graph: (chain: string, address: string, depth: number) =>
     request<Graph>(`/intelligence/graph/${enc(chain)}/${enc(address)}?depth=${depth}`),
+  connections: (q: ConnectionsQuery) => request<ConnectionsGraph>(`/graph/connections${queryString(q)}`),
   explorerGraph: (chain: string, address: string, depth: number, f: ExplorerFilters) =>
     request<ExplorerGraph>(`/intelligence/graph-explorer/${enc(chain)}/${enc(address)}?depth=${depth}${explorerQuery(f)}`),
   explorerNode: (chain: string, address: string, nodeId: string, depth: number, f: ExplorerFilters) =>

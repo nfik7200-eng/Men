@@ -1,0 +1,13 @@
+.conn-svg { height: 640px; }
+.conn-node { cursor: grab; }
+.conn-edge-label { fill: var(--text); font-size: 10px; text-anchor: middle; pointer-events: none; paint-order: stroke; stroke: var(--surface-2); stroke-width: 3px; }
+.conn-legend { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.conn-legend > div { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.conn-legend i { display: inline-block; width: 11px; height: 11px; margin-right: 4px; vertical-align: -1px; }
+.conn-legend i.conn-ring { background: transparent; border: 2px solid #f2c14e; border-radius: 50%; }
+.conn-legend b { display: inline-block; width: 22px; border-top-width: 3px; margin-right: 4px; vertical-align: 3px; }
+.conn-controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+.conn-controls input[type="text"], .conn-controls input:not([type]) { min-width: 280px; }
+.conn-types { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.conn-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+@media (max-width: 900px) { .conn-svg { height: 440px; } }
