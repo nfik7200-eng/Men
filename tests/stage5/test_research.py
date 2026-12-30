@@ -102,7 +102,7 @@ def test_interpretation_and_plan_are_deterministic_and_bounded(
         "transaction_evidence",
     ]
     assert p["budget"] == {
-        "max_seconds": 120.0,
+        "max_seconds": 240.0,
         "max_tool_calls": 20,
         "max_model_calls": 8,
         "max_tool_output_bytes": 102400,
@@ -311,7 +311,7 @@ def test_budget_ceilings_cannot_be_raised() -> None:
     from bip.core.exceptions import ConfigurationError
 
     for bad in (
-        {"max_seconds": 121},
+        {"max_seconds": 361},
         {"max_tool_calls": 21},
         {"max_model_calls": 9},
         {"max_tool_output_bytes": 102401},

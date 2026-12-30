@@ -856,8 +856,13 @@ class AISettings(BaseModel):
     api_model: Annotated[str, Field(max_length=100)] | None = None
     api_key_env: Annotated[str, Field(pattern=r"^BIP_AI_[A-Z0-9_]+$")] = "BIP_AI_API_KEY"
     """Name of the environment variable holding the key (the key itself is never a setting)."""
-    request_timeout_s: Annotated[float, Field(gt=0, le=60)] = 45.0
-    max_seconds: Annotated[float, Field(gt=0, le=120)] = 120.0
+    request_timeout_s: Annotated[float, Field(gt=0, le=300)] = 180.0
+    max_seconds: Annotated[float, Field(gt=0, le=360)] = 240.0
+    ollama_keep_alive: Annotated[str, Field(max_length=32)] = "70m"
+    ollama_num_ctx: Annotated[int, Field(ge=1024, le=32768)] = 4096
+    ollama_num_predict: Annotated[int, Field(ge=128, le=4096)] = 512
+    ollama_think: bool = False
+    max_prompt_bytes: Annotated[int, Field(ge=1024, le=100 * 1024)] = 8192
     max_tool_calls: Annotated[int, Field(ge=1, le=20)] = 20
     max_model_calls: Annotated[int, Field(ge=0, le=8)] = 8
     max_tool_output_bytes: Annotated[int, Field(ge=1024, le=100 * 1024)] = 100 * 1024

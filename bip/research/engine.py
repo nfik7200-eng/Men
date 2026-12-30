@@ -630,7 +630,17 @@ class ResearchManager:
                 for c in claims
             ],
         }
-        prompt = json.dumps(bundle)[: self._cfg.max_tool_output_bytes]
+        max_bytes = min(self._cfg.max_prompt_bytes, self._cfg.max_tool_output_bytes)
+        prompt = json.dumps(bundle)
+        if len(prompt.encode()) > max_bytes:
+            trimmed = []
+            base = {"question": bundle["question"], "subject": bundle["subject"], "claims": trimmed}
+            for item in bundle["claims"]:
+                trimmed.append(item)
+                if len(json.dumps(base).encode()) > max_bytes:
+                    trimmed.pop()
+                    break
+            prompt = json.dumps(base)[:max_bytes]
         budget.model_calls += 1
         started = time.monotonic()
         try:

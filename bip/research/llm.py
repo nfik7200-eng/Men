@@ -157,6 +157,10 @@ class OllamaProvider:
         self.optional_in_use = bool(cfg.use_optional_ollama_model and cfg.optional_ollama_model)
         self.model = self.optional_model if self.optional_in_use else cfg.ollama_model
         self._timeout = cfg.request_timeout_s
+        self._keep_alive = cfg.ollama_keep_alive
+        self._num_ctx = cfg.ollama_num_ctx
+        self._num_predict = cfg.ollama_num_predict
+        self._think = cfg.ollama_think
 
     def status(self) -> LLMStatus:
         if not self.model:
@@ -196,7 +200,13 @@ class OllamaProvider:
                 "model": self.model,
                 "stream": False,
                 "format": "json",
-                "options": {"temperature": 0},
+                "keep_alive": self._keep_alive,
+                "think": self._think,
+                "options": {
+                    "temperature": 0,
+                    "num_ctx": self._num_ctx,
+                    "num_predict": self._num_predict,
+                },
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
