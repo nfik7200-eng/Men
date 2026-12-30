@@ -252,6 +252,12 @@ class Trainer:
             "split": [0.6, 0.2, 0.2],
             "model": "RandomForestClassifier(n_estimators=150, max_depth=8, "
             "min_samples_leaf=2, class_weight=balanced_subsample)",
+            "blend": (
+                "mean of the random forest and LogisticRegression(C=0.5, balanced) on "
+                "signed-log count features; BIP_ML_BLEND=0 disables"
+                if backend.blend_enabled()
+                else "disabled (BIP_ML_BLEND=0)"
+            ),
             "calibration": "sigmoid on validation split when >=10 pos and >=10 neg",
             "feature_version": FEATURE_VERSION,
             "taxonomy_version": taxonomy.TAXONOMY_VERSION,

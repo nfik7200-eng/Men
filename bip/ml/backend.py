@@ -8,6 +8,11 @@ Per label (one-vs-rest, so a wallet can carry several roles):
 * **Model:** ``RandomForestClassifier`` (balanced subsample class weights, fixed seed).
 * **Missing values:** each feature becomes (value with the training median imputed, missing
   indicator). The model can tell "unavailable" from a real value, and from zero.
+* **Blend (wallet classifier improvement):** the forest's probability is averaged with a
+  standardised logistic regression on signed-log count features (median imputation plus missing
+  indicators), each member calibrated on the validation split under the same rule. Measured on
+  repeated wallet-grouped CV this raised Ethereum macro-F1 and lowered the Brier score; on the
+  out-of-time split it kept macro-F1 and improved Brier. ``BIP_ML_BLEND=0`` restores the forest.
 * **Calibration:** sigmoid (Platt) on the validation split, only if it has
   ≥ ``MIN_CAL`` positives and negatives; otherwise "uncalibrated".
 * **Thresholds:** chosen on validation data, never below 0.5. ``high`` is the smallest score
@@ -24,6 +29,8 @@ from __future__ import annotations
 import hashlib
 import io
 import math
+import os
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,10 +38,14 @@ from typing import Any
 
 import joblib
 import numpy as np
+from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import IsolationForest, RandomForestClassifier
 from sklearn.frozen import FrozenEstimator
+from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
 
+from bip.ml.features import FEATURE_NAMES
 from bip.ml.signal_ranking import average_precision
 
 MIN_CAL = 10
@@ -64,6 +75,116 @@ def matrix(
     missing = np.isnan(raw)
     filled = np.where(missing, np.array(med)[None, :], raw)
     return np.hstack([filled, missing.astype(float)]), med
+
+
+COUNT_LIKE = frozenset(
+    {
+        "tx_count",
+        "active_days",
+        "span_days",
+        "tx_per_active_day",
+        "in_transfer_count",
+        "out_transfer_count",
+        "distinct_counterparties",
+        "distinct_assets",
+        "burst_max_10min",
+        "median_inter_tx_s",
+        "deployments",
+        "distinct_call_targets",
+        "days_since_first_seen",
+        "recent_activity_ratio",
+    }
+)
+"""Features put on a signed-log scale before the linear blend member sees them."""
+
+
+def blend_enabled() -> bool:
+    """The forest + logistic blend is on unless ``BIP_ML_BLEND=0``."""
+    return os.environ.get("BIP_ML_BLEND", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _linear_matrix(
+    x: Any, names: Sequence[str], medians: Sequence[float] | None
+) -> tuple[Any, list[float]]:
+    """Turn a :func:`matrix` output back into raw values, apply the signed-log transform to
+    count-like features, impute with the linear member's own training medians and append the
+    missing indicators."""
+    n = len(names)
+    raw = np.array(x, dtype=float)[:, :n].copy()
+    missing = np.array(x, dtype=float)[:, n : 2 * n] > 0.5
+    raw[missing] = np.nan
+    for j, name in enumerate(names):
+        if name in COUNT_LIKE:
+            raw[:, j] = np.sign(raw[:, j]) * np.log1p(np.abs(raw[:, j]))
+    if medians is None:
+        med: list[float] = []
+        for j in range(n):
+            col = raw[:, j]
+            col = col[~np.isnan(col)]
+            med.append(float(np.median(col)) if col.size else 0.0)
+    else:
+        med = list(medians)
+    filled = np.where(missing, np.array(med)[None, :], raw)
+    return np.hstack([filled, missing.astype(float)]), med
+
+
+class LinearMember(ClassifierMixin, BaseEstimator):  # type: ignore[misc]
+    """Standardised logistic regression (balanced) used as the second blend member."""
+
+    def __init__(self, seed: int = 7) -> None:
+        self.scaler = StandardScaler()
+        self.lr = LogisticRegression(
+            C=0.5, class_weight="balanced", max_iter=2000, random_state=seed
+        )
+
+    def fit(self, x: Any, y: Any) -> LinearMember:
+        with warnings.catch_warnings():
+            # scikit-learn >= 1.10 deprecates ``C`` in favour of ``alpha`` (= 1/C); ``alpha`` does
+            # not exist before 1.10, so keep ``C`` and silence only that notice.
+            warnings.filterwarnings("ignore", message="'C' was deprecated", category=FutureWarning)
+            self.lr.fit(self.scaler.fit_transform(x), y)
+        self.classes_ = self.lr.classes_
+        return self
+
+    def predict_proba(self, x: Any) -> Any:
+        return self.lr.predict_proba(self.scaler.transform(x))
+
+    def predict(self, x: Any) -> Any:
+        return self.lr.predict(self.scaler.transform(x))
+
+    def decision_function(self, x: Any) -> Any:
+        # Lets sigmoid calibration work on the log-odds, as it does for a plain linear model.
+        return self.lr.decision_function(self.scaler.transform(x))
+
+
+class BlendedEstimator:
+    """Average of the (optionally calibrated) forest and the (optionally calibrated) linear
+    member. ``predict_proba`` takes the same :func:`matrix` input as the forest alone, so stored
+    artifacts stay readable by the existing serving code. ``feature_importances_`` proxies the
+    forest so supporting-feature explanations keep working."""
+
+    def __init__(
+        self, forest: Any, linear: Any, linear_medians: Sequence[float], names: Sequence[str]
+    ) -> None:
+        self.forest = forest
+        self.linear = linear
+        self.linear_medians = list(linear_medians)
+        self.feature_names = list(names)
+        self.classes_ = np.array([0, 1])
+
+    def predict_proba(self, x: Any) -> Any:
+        pf = np.asarray(self.forest.predict_proba(x), dtype=float)[:, 1]
+        xl, _ = _linear_matrix(x, self.feature_names, self.linear_medians)
+        pl = np.asarray(self.linear.predict_proba(xl), dtype=float)[:, 1]
+        avg = (pf + pl) / 2.0
+        return np.column_stack([1.0 - avg, avg])
+
+    @property
+    def feature_importances_(self) -> Any:
+        forest = self.forest
+        if hasattr(forest, "calibrated_classifiers_"):
+            forest = getattr(forest.estimator, "estimator", forest.estimator)
+        return getattr(forest, "feature_importances_", None)
 
 
 @dataclass
@@ -129,6 +250,20 @@ def fit_label(
             f"validation split has {pos} positive / {neg} negative examples; "
             f"calibration needs ≥ {MIN_CAL} of each"
         )
+    if blend_enabled():
+        xl_tr, lin_med = _linear_matrix(x_tr, FEATURE_NAMES, None)
+        lin: Any = LinearMember(seed).fit(xl_tr, y_tr)
+        xl_val, _ = _linear_matrix(x_val, FEATURE_NAMES, lin_med)
+        if calibrated:
+            lin_cal = CalibratedClassifierCV(FrozenEstimator(lin), method="sigmoid")
+            lin_cal.fit(xl_val, y_val)
+            lin = lin_cal
+        est = BlendedEstimator(est, lin, lin_med, FEATURE_NAMES)
+        if calibrated:
+            cal = {
+                "method": "sigmoid (validation split), forest and logistic blend member",
+                "reason": None,
+            }
     scores = est.predict_proba(x_val)[:, 1]
     thresholds = {
         "high": _threshold(scores, y_val, high_target, min_support) if calibrated else None,

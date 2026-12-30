@@ -27,6 +27,7 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Any
 
+from bip.contracts.blockchain import is_evm_chain
 from bip.intel.dataset import TransferRow, TxRow, WalletDataset
 
 FEATURE_VERSION = "1.0.0"
@@ -259,7 +260,7 @@ def extract(
             "data_completeness": "none"
             if not have_window
             else "partial"
-            if ds.truncated or untimed or ds.chain == "ethereum"
+            if ds.truncated or untimed or is_evm_chain(ds.chain)
             else "retrieved_window",
             "features_available": sum(a == "observed" for a in availability.values()),
             "features_total": len(FEATURE_NAMES),

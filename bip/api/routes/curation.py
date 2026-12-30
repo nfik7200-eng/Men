@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query
 
 from bip.api.deps import Context, WritableContext
+from bip.contracts.blockchain import ChainId as ChainName
 from bip.ml.curation import CurationStore, FeedbackIn
 
 router = APIRouter(prefix="/curation", tags=["curation"])
@@ -17,7 +18,7 @@ J = dict[str, Any]
 def queue(
     ctx: Context,
     limit: Annotated[int, Query(ge=1, le=200)] = 25,
-    chain: Annotated[Literal["ethereum", "solana"] | None, Query()] = None,
+    chain: Annotated[ChainName | None, Query()] = None,
 ) -> J:
     return CurationStore(ctx.repo).queue(limit=limit, chain=chain)
 

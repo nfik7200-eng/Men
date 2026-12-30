@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import insert, or_, select, update
 
 from bip.config.settings import Settings
+from bip.contracts.blockchain import KNOWN_CHAINS
 from bip.db import schema
 from bip.db.errors import InvalidRecordError
 from bip.db.repository import Repository
@@ -94,7 +95,7 @@ class _Producer:
             refresh="on demand or by the off-by-default expansion job",
             cost="local database only",
             confidence_cap=0.4,
-            chains=("ethereum", "solana"),
+            chains=tuple(KNOWN_CHAINS),
         )
 
 

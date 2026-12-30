@@ -5,12 +5,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Path as PathParam, Query
+from fastapi import APIRouter, Query
+from fastapi import Path as PathParam
 from pydantic import Field
 
 from bip.api.deps import Context, WritableContext
 from bip.api.errors import error_response
 from bip.api.schemas import Body
+from bip.contracts.blockchain import ChainId as ChainName
+from bip.db.errors import RecordNotFoundError
 from bip.discovery.outbound_hooks import dispatch_intel_alert
 from bip.discovery.worthy_wallets import (
     WalletCandidateProfile,
@@ -625,4 +628,242 @@ def run_high_volume_watchlist_traces(body: BatchHighVolumeTraceIn, ctx: Writable
         persist=body.persist,
         use_external=body.use_external,
         only_untraced=body.only_untraced,
+    )
+
+
+# ------------------------------------------------------------------ Memecoins & wallet PnL
+# Compact rows in the separate intel journal DB (bounded retention); bip.sqlite3 is read-only.
+
+
+def _market_paths(ctx: Context) -> tuple[Path, Path]:
+    from bip.intel.memecoin_tracker import intel_db_path, operational_db_path
+
+    root = ctx.settings.resolved_data_root
+    _ = intel_db_path(root)
+    return root, operational_db_path(ctx.settings)
+
+
+@router.get("/memecoins")
+def intel_memecoins(
+    ctx: Context,
+    chain: ChainName | None = None,
+    min_liquidity_usd: Annotated[float, Query(ge=0.0)] = 0.0,
+    sort_by: Literal[
+        "momentum_score",
+        "risk_score",
+        "liquidity_usd",
+        "volume_24h_usd",
+        "price_change_1h",
+        "price_change_24h",
+        "pair_created_at",
+        "first_seen_at",
+        "early_buyers_tracked",
+    ] = "momentum_score",
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> J:
+    """List tracked new/trending Solana and Ethereum memecoins (risk + momentum scored)."""
+    from bip.intel.memecoin_tracker import MemecoinTracker
+
+    root, bip_db = _market_paths(ctx)
+    return MemecoinTracker(root, bip_db).list_memecoins(
+        chain=chain, min_liquidity_usd=min_liquidity_usd, sort_by=sort_by, limit=limit
+    )
+
+
+@router.post("/memecoins/refresh")
+def intel_memecoins_refresh(ctx: WritableContext) -> J:
+    """Refresh memecoins from free DexScreener/GeckoTerminal feeds and apply bounded pruning."""
+    from bip.intel.memecoin_tracker import MemecoinTracker
+
+    root, bip_db = _market_paths(ctx)
+    return MemecoinTracker(root, bip_db).refresh()
+
+
+@router.get("/wallets/{chain}/{address}/pnl")
+def intel_wallet_pnl(
+    ctx: Context,
+    chain: ChainName,
+    address: Annotated[str, PathParam(min_length=1, max_length=128)],
+) -> J:
+    """FIFO profit & loss for one tracked wallet from stored transfers and real fetched prices."""
+    from bip.intel.wallet_pnl import WalletPnlEngine
+
+    root, bip_db = _market_paths(ctx)
+    engine = WalletPnlEngine(root, bip_db)
+    if not engine.wallet_exists(chain, address):
+        raise RecordNotFoundError("wallet is not tracked by BIP")
+    return engine.compute_wallet(chain, address)
+
+
+@router.get("/leaderboard/pnl")
+def intel_pnl_leaderboard(
+    ctx: Context,
+    chain: ChainName | None = None,
+    min_trades: Annotated[int, Query(ge=1, le=100000)] = 1,
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+    order: Literal["top", "worst"] = "top",
+    refresh: bool = False,
+    include_one_time: bool = False,
+) -> J:
+    """Wallet PnL leaderboard from cached snapshots; refresh=true recomputes them first.
+
+    One-time wallets are hidden unless include_one_time=true.
+    """
+    from bip.intel.wallet_pnl import WalletPnlEngine
+
+    root, bip_db = _market_paths(ctx)
+    engine = WalletPnlEngine(root, bip_db)
+    refreshed = engine.refresh_leaderboard(chain=chain) if refresh else None
+    out = engine.leaderboard(
+        chain=chain,
+        min_trades=min_trades,
+        limit=limit,
+        order=order,
+        include_one_time=include_one_time,
+    )
+    if refreshed is not None:
+        out["refresh"] = refreshed
+    return out
+
+
+# ------------------------------------------------------------------ Tracking views
+# Wallet activity, burns, events, ecosystems, whales and market overview.
+# New tables live in the intel journal DB; bip.sqlite3 is read-only.
+
+
+@router.get("/wallets/activity")
+def intel_wallet_activity_list(
+    ctx: Context,
+    chain: ChainName | None = None,
+    min_uses: Annotated[int | None, Query(ge=1, le=1_000_000)] = None,
+    include_one_time: bool = False,
+    max_days_since_last_use: Annotated[float | None, Query(ge=0.0)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> J:
+    """Tracked wallets with use count and time since last use."""
+    from bip.intel.wallet_activity import WalletActivity
+
+    root, bip_db = _market_paths(ctx)
+    return WalletActivity(root, bip_db).list_activity(
+        chain=chain,
+        min_uses=min_uses,
+        include_one_time=include_one_time,
+        max_days_since_last_use=max_days_since_last_use,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/wallets/{chain}/{address}/activity-summary")
+def intel_wallet_activity_summary(
+    ctx: Context,
+    chain: ChainName,
+    address: Annotated[str, PathParam(min_length=1, max_length=128)],
+) -> J:
+    """Use count, first/last use from block times, time since last use, one-time or repeat."""
+    from bip.intel.wallet_activity import WalletActivity
+
+    root, bip_db = _market_paths(ctx)
+    wa = WalletActivity(root, bip_db)
+    if not wa.known(chain, address):
+        raise RecordNotFoundError("wallet is not tracked by BIP")
+    return wa.summary(chain, address)
+
+
+@router.get("/memecoins/{chain}/{token_address}/history")
+def intel_memecoin_history(
+    ctx: Context,
+    chain: ChainName,
+    token_address: Annotated[str, PathParam(min_length=1, max_length=128)],
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+) -> J:
+    """Saved market-feed readings for one memecoin, one row per refresh."""
+    from bip.intel.memecoin_tracker import MemecoinTracker
+
+    root, bip_db = _market_paths(ctx)
+    return MemecoinTracker(root, bip_db).history(chain, token_address, limit=limit)
+
+
+@router.get("/market/overview")
+def intel_market_overview(ctx: Context, record: bool = True) -> J:
+    """Fear (outside reading), trends, explained market-shift flags and market history."""
+    from bip.intel.market_overview import MarketOverview
+
+    root, bip_db = _market_paths(ctx)
+    return MarketOverview(root, bip_db).overview(record=record)
+
+
+@router.get("/whales")
+def intel_whales(
+    ctx: Context,
+    chain: ChainName | None = None,
+    token: Annotated[str | None, Query(max_length=128)] = None,
+    min_value_usd: Annotated[float, Query(ge=0.0)] = 100_000.0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    refresh: bool = False,
+) -> J:
+    """Whale positions from PnL holdings; refresh=true saves a new snapshot first."""
+    from bip.intel.whale_positions import WhalePositions
+
+    root, bip_db = _market_paths(ctx)
+    return WhalePositions(root, bip_db).list_whales(
+        chain=chain, token=token, min_value_usd=min_value_usd, limit=limit, refresh=refresh
+    )
+
+
+@router.get("/events")
+def intel_events(
+    ctx: Context,
+    chain: ChainName | None = None,
+    lane: Literal["onchain_scheduled", "announced_claims", "recent_chain_events"] | None = None,
+    event_kind: Annotated[str | None, Query(max_length=40)] = None,
+    time_from: Annotated[str | None, Query(alias="from", max_length=40)] = None,
+    time_to: Annotated[str | None, Query(alias="to", max_length=40)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> J:
+    """Events in separate lanes: on-chain scheduled, announced claims, recent chain events."""
+    from bip.intel.event_tracker import EventTracker
+
+    root, bip_db = _market_paths(ctx)
+    return EventTracker(root, bip_db).events(
+        chain=chain,
+        lane=lane,
+        event_kind=event_kind,
+        time_from=time_from,
+        time_to=time_to,
+        limit=limit,
+    )
+
+
+@router.get("/burns")
+def intel_burns(
+    ctx: Context,
+    chain: ChainName | None = None,
+    token: Annotated[str | None, Query(max_length=128)] = None,
+    kind: Literal["all", "supply", "lp"] = "all",
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> J:
+    """Observed token burns per token; LP token burns listed separately."""
+    from bip.intel.burn_tracker import BurnTracker
+
+    root, bip_db = _market_paths(ctx)
+    return BurnTracker(root, bip_db).burns(chain=chain, token=token, kind=kind, limit=limit)
+
+
+@router.get("/ecosystems/upcoming")
+def intel_upcoming_ecosystems(
+    ctx: Context,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    chain: ChainName | None = None,
+    days: Annotated[int, Query(ge=1, le=365)] = 14,
+    min_deployments: Annotated[int, Query(ge=1, le=1000)] = 2,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> J:
+    """Search upcoming ecosystems: outside claims and on-chain early signs, kept apart."""
+    from bip.intel.ecosystem_search import EcosystemSearch
+
+    root, bip_db = _market_paths(ctx)
+    return EcosystemSearch(root, bip_db).search(
+        query=q, chain=chain, days=days, min_deployments=min_deployments, limit=limit
     )

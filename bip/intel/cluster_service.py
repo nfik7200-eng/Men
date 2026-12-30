@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from bip.chains.ethereum.pools import BASE_ASSET_ADDRESSES
+from bip.contracts.blockchain import is_evm_chain
 from bip.db import schema
 from bip.db.canonical import orphaned_tx_ids
 from bip.db.repository import Repository
@@ -23,6 +24,10 @@ from bip.intel import movements as mv
 
 DEFAULT_MAX_ROWS = 20_000
 MAX_EXPAND = 10
+
+CHAIN_BASE_ASSETS: dict[str, frozenset[str]] = {}
+"""Verified base-asset (WETH/WBNB-like) addresses per extra EVM chain. Empty until an operator
+verifies them; unverified addresses are never assumed."""
 _NATIVE_DECIMALS = {"ethereum": 18, "solana": 9}
 _SERVICE_CATEGORIES = ("exchange", "bridge", "protocol", "mixer", "service")
 _CONTRACT_LABELS = (
@@ -155,7 +160,11 @@ class ClusterService:
         account_types = {str(a): str(lab) for a, lab in labelled}
         contracts = {a for a, lab in account_types.items() if lab in _CONTRACT_LABELS}
         tokens = {x.asset for x in xfers if x.asset is not None}
-        base: set[str] = set(BASE_ASSET_ADDRESSES) if chain == "ethereum" else set()
+        base: set[str] = (
+            set(BASE_ASSET_ADDRESSES)
+            if chain == "ethereum"
+            else set(CHAIN_BASE_ASSETS.get(chain, ()))
+        )
         excluded = frozenset(created | contracts | services | tokens | base)
         funders = {str(s): (str(tg), str(tx or "")) for s, tg, tx in funded}
         return Inputs(xfers, excluded, funders, frozenset(ingested), account_types, truncated)
@@ -167,8 +176,8 @@ class ClusterService:
     ) -> tuple[Inputs, cl.Result, list[tuple[str, str]], dict[str, Any]]:
         inputs = self.load(chain)
         params = cl.Params(
-            forward_window=3_200 if chain == "ethereum" else 10_000,
-            native_tolerance=10**16 if chain == "ethereum" else 10**7,
+            forward_window=3_200 if is_evm_chain(chain) else 10_000,
+            native_tolerance=10**16 if is_evm_chain(chain) else 10**7,
         )
         result = cl.build(
             chain,
@@ -178,7 +187,11 @@ class ClusterService:
             params=params,
             stored_funders=inputs.funders,
         )
-        base = BASE_ASSET_ADDRESSES if chain == "ethereum" else frozenset[str]()
+        base = (
+            BASE_ASSET_ADDRESSES
+            if chain == "ethereum"
+            else CHAIN_BASE_ASSETS.get(chain, frozenset())
+        )
         classes = mv.classify(
             inputs.xfers,
             deposits=result.deposits,

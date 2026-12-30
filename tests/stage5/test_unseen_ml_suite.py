@@ -129,3 +129,5 @@ def test_unseen_ml_suite_all_5_roles_no_leakage(tmp_path: Path) -> None:
 
     evals = suite.latest_evaluations(limit=10)
     assert len(evals) == 5
+
+    engine.dispose()

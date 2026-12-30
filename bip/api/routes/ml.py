@@ -18,6 +18,8 @@ from bip.api.deps import Context, WritableContext
 from bip.api.errors import error_response
 from bip.api.routes.chains import _require_chain  # pyright: ignore[reportPrivateUsage]
 from bip.api.schemas import Body
+from bip.contracts.blockchain import KNOWN_CHAINS
+from bip.contracts.blockchain import ChainId as ChainName
 from bip.ml import continuous, runtime, taxonomy
 from bip.ml.drift import drift_report
 from bip.ml.features import DESCRIPTIONS, FEATURE_NAMES, FEATURE_VERSION
@@ -96,7 +98,7 @@ def list_models(ctx: Context) -> J:
     rt = runtime.ml_runtime()
     return {
         "items": ctx.classifier.models(),
-        "active": {c: ctx.classifier.active_model(c) for c in ("ethereum", "solana")},
+        "active": {c: ctx.classifier.active_model(c) for c in KNOWN_CHAINS},
         "runtime": {"available": rt.available, "missing": list(rt.missing)},
     }
 
@@ -154,7 +156,7 @@ def training_runs(ctx: Context, limit: Limit = 20) -> J:
 
 
 class TrainBody(Body):
-    chain: Literal["ethereum", "solana"]
+    chain: ChainName
     source: Literal["stored_labels", "synthetic"] = "stored_labels"
     seed: Annotated[int, Field(ge=0, le=2**31)] = 7
 

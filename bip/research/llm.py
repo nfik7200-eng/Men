@@ -151,7 +151,11 @@ class OllamaProvider:
         self._host = parts.hostname or "127.0.0.1"
         self._port = parts.port or 11434
         self._https = parts.scheme == "https"
-        self.model = cfg.ollama_model
+        self.default_model = cfg.ollama_model
+        self.optional_model = cfg.optional_ollama_model
+        # The optional trained model is used only when its switch is on and a tag is set.
+        self.optional_in_use = bool(cfg.use_optional_ollama_model and cfg.optional_ollama_model)
+        self.model = self.optional_model if self.optional_in_use else cfg.ollama_model
         self._timeout = cfg.request_timeout_s
 
     def status(self) -> LLMStatus:

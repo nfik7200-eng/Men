@@ -26,6 +26,7 @@ from bip.api.lifecycle import RestartController
 from bip.api.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from bip.api.protection import ProtectionMiddleware
 from bip.api.routes import (
+    classification,
     auth,
     chains,
     clusters,
@@ -33,6 +34,7 @@ from bip.api.routes import (
     dashboard,
     discovery,
     entities,
+    graph_connections,
     health,
     ingestion,
     intel,
@@ -351,6 +353,7 @@ def create_app(
         intelligence,
         discovery,
         entities,
+        graph_connections,
         clusters,
         ml,
         research,
@@ -360,6 +363,7 @@ def create_app(
         sources,
         web,
         web_intel,
+        classification,
     ):
         app.include_router(module.router, prefix=API_PREFIX)
 

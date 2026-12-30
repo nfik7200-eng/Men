@@ -37,6 +37,8 @@ def research_config(ctx: Context) -> J:
             "provider": cfg.provider,
             "ollama_url": cfg.ollama_url if cfg.provider == "ollama" else None,
             "ollama_model": cfg.ollama_model,
+            "optional_ollama_model": cfg.optional_ollama_model,
+            "use_optional_ollama_model": cfg.use_optional_ollama_model,
             "api_model": cfg.api_model,
             "api_key_env": cfg.api_key_env if cfg.provider == "openai_compatible" else None,
         },
@@ -44,6 +46,19 @@ def research_config(ctx: Context) -> J:
         "model tag> (BIP never pulls models), or BIP_AI__PROVIDER=openai_compatible with "
         "BIP_AI__API_BASE_URL, BIP_AI__API_MODEL and the key in the variable named by "
         "BIP_AI__API_KEY_ENV. Restart the API to apply.",
+        "optional_model": {
+            "tag": cfg.optional_ollama_model,
+            "switch_on": cfg.use_optional_ollama_model,
+            "in_use": bool(
+                cfg.provider == "ollama"
+                and cfg.use_optional_ollama_model
+                and cfg.optional_ollama_model
+            ),
+            "default_model": cfg.ollama_model,
+            "how_to_switch": "Turn on ai.use_optional_ollama_model on the Setup page (or set "
+            "BIP_AI__USE_OPTIONAL_OLLAMA_MODEL=true) and restart the API. Turn it off to go "
+            "back to the default model.",
+        },
         "budget": ctx.research.budget(),
         "focus_areas": list(FOCUS_AREAS),
         "tools": [

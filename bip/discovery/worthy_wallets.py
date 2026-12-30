@@ -16,6 +16,7 @@ from typing import Any, Sequence
 
 from sqlalchemy import select
 
+from bip.contracts.blockchain import KNOWN_CHAINS
 from bip.db import schema
 from bip.db.repository import Repository
 from bip.db.types import utcnow
@@ -503,7 +504,7 @@ def _collect_candidates_from_repo(
     tx = schema.transactions
     wl = schema.wallet_labels
 
-    chains_filter = [chain.lower()] if chain else ["ethereum", "solana"]
+    chains_filter = [chain.lower()] if chain else list(KNOWN_CHAINS)
     by_key: dict[tuple[str, str], WalletCandidateProfile] = {}
     counterparties: dict[tuple[str, str], set[str]] = defaultdict(set)
     timestamps: dict[tuple[str, str], list[float]] = defaultdict(list)

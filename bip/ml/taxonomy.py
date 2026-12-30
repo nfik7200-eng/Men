@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from bip.contracts.blockchain import EVM_CHAINS
+
 TAXONOMY_VERSION = "1.0.0"
 
 Dimension = Literal["account_type", "behavioural_role"]
@@ -33,8 +35,9 @@ class Label:
     """Accusatory or entity-like: only ever reported with explicit caveats, never as fact."""
 
 
-_BOTH = ("ethereum", "solana")
-_ETH = ("ethereum",)
+_BOTH = ("ethereum", "solana", *(c for c in EVM_CHAINS if c != "ethereum"))
+_ETH = EVM_CHAINS
+"""Every EVM chain: labels about 0x accounts, contracts and deployments apply to all of them."""
 _SOL = ("solana",)
 
 ACCOUNT_TYPES: tuple[Label, ...] = (
@@ -141,7 +144,7 @@ BEHAVIOURAL_ROLES: tuple[Label, ...] = (
     Label("bridge_related", "behavioural_role", _BOTH, "Bridge-related activity."),
     Label("staking_participant", "behavioural_role", _BOTH, "Staking activity."),
     Label("validator_related", "behavioural_role", _BOTH, "Validator-related activity."),
-    Label("miner_related", "behavioural_role", _ETH, "Pre-Merge mining-related activity."),
+    Label("miner_related", "behavioural_role", ("ethereum",), "Pre-Merge mining-related activity."),
     Label(
         "fund_or_institutional_treasury",
         "behavioural_role",

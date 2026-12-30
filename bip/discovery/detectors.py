@@ -25,10 +25,14 @@ from typing import Any, NamedTuple
 from sqlalchemy import Connection, select
 
 from bip.config.settings import DiscoverySettings
+from bip.contracts.blockchain import EVM_CHAINS, KNOWN_CHAINS, is_evm_chain
 from bip.db import schema
 from bip.db.canonical import canonical_transaction, orphaned_tx_ids
 from bip.db.repository import Repository
 from bip.discovery.scoring import clamp, magnitude_from_z, reliability_from_count
+
+ALL_CHAINS: tuple[str, ...] = tuple(KNOWN_CHAINS)
+"""Every chain in the chain registry (ethereum, solana, base, arbitrum, bnb, ...)."""
 
 MAD_SCALE = 1.4826
 """Makes the median absolute deviation comparable to a standard deviation for normal data."""
@@ -503,7 +507,7 @@ def new_contract_deployment(ctx: Context) -> DetectorOutput:
 
 def new_liquidity_pool(ctx: Context) -> DetectorOutput:
     """Pools announced by a factory event in the lookback window; flags tokens not seen before."""
-    if ctx.chain != "ethereum":
+    if not is_evm_chain(ctx.chain):
         return DetectorOutput([], 0, False)
     pe = schema.pool_events
     recent_start = ctx.now - timedelta(hours=ctx.cfg.lookback_hours)
@@ -593,7 +597,7 @@ def new_liquidity_pool(ctx: Context) -> DetectorOutput:
 
 def new_token_activity(ctx: Context) -> DetectorOutput:
     """Tokens the collector first saw in the lookback window and that are being transferred."""
-    if ctx.chain != "ethereum":
+    if not is_evm_chain(ctx.chain):
         return DetectorOutput([], 0, False)
     ts, pe = schema.token_stats, schema.pool_events
     recent_start = ctx.now - timedelta(hours=ctx.cfg.lookback_hours)
@@ -675,7 +679,7 @@ def new_token_activity(ctx: Context) -> DetectorOutput:
 
 def pool_reserve_change(ctx: Context) -> DetectorOutput:
     """Pools whose stated reserves moved sharply between two stored ``Sync`` updates."""
-    if ctx.chain != "ethereum":
+    if not is_evm_chain(ctx.chain):
         return DetectorOutput([], 0, False)
     pr = schema.pool_reserves
     recent_start = ctx.now - timedelta(hours=ctx.cfg.lookback_hours)
@@ -788,7 +792,7 @@ def pool_reserve_change(ctx: Context) -> DetectorOutput:
 
 def holder_concentration(ctx: Context) -> DetectorOutput:
     """Tokens whose stored transfers show most net inflow going to very few addresses."""
-    if ctx.chain != "ethereum":
+    if not is_evm_chain(ctx.chain):
         return DetectorOutput([], 0, False)
     tr, pe = schema.transfers, schema.pool_events
     since = ctx.now - timedelta(days=ctx.cfg.baseline_days)
@@ -1258,7 +1262,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="On demand or per scheduled pass; reads the last baseline_days",
             cost=STORED_ONLY_COST,
             confidence_cap=0.8,
-            chains=("ethereum", "solana"),
+            chains=ALL_CHAINS,
         ),
         large_transfers,
     ),
@@ -1278,7 +1282,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="On demand or per scheduled pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.5,
-            chains=("ethereum", "solana"),
+            chains=ALL_CHAINS,
         ),
         dormant_reactivation,
     ),
@@ -1297,7 +1301,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="On demand or per scheduled pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.8,
-            chains=("ethereum", "solana"),
+            chains=ALL_CHAINS,
         ),
         activity_burst,
     ),
@@ -1317,7 +1321,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="On demand or per scheduled pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.6,
-            chains=("ethereum",),
+            chains=EVM_CHAINS,
         ),
         new_contract_deployment,
     ),
@@ -1337,7 +1341,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="Per collector run, then per discovery pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.4,
-            chains=("ethereum",),
+            chains=EVM_CHAINS,
         ),
         new_liquidity_pool,
     ),
@@ -1357,7 +1361,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="Per collector run, then per discovery pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.35,
-            chains=("ethereum",),
+            chains=EVM_CHAINS,
             as_of_capable=False,  # reads current-state tables
         ),
         new_token_activity,
@@ -1381,7 +1385,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="Per collector run, then per discovery pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.5,
-            chains=("ethereum",),
+            chains=EVM_CHAINS,
         ),
         pool_reserve_change,
     ),
@@ -1403,7 +1407,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="On demand or per scheduled pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.4,
-            chains=("ethereum",),
+            chains=EVM_CHAINS,
             as_of_capable=False,  # reads current-state tables
         ),
         holder_concentration,
@@ -1449,7 +1453,7 @@ DETECTORS: tuple[Detector, ...] = (
             refresh="On demand or per scheduled pass",
             cost=STORED_ONLY_COST,
             confidence_cap=0.5,
-            chains=("ethereum", "solana"),
+            chains=ALL_CHAINS,
         ),
         common_funding_source,
     ),
