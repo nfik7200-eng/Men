@@ -431,6 +431,40 @@ def _web_intel_tables(conn: Connection) -> None:
         pass
 
 
+def _historical_genesis_tables(conn: Connection) -> None:
+    """v29: Storage-efficient genesis-to-present intelligence tables."""
+    for table in schema.V29_TABLES:
+        table.create(conn, checkfirst=True)
+
+
+def _apply_ddl(conn: Connection, ddl: str) -> None:
+    from bip.classification.ddl import statements
+
+    for stmt in statements(ddl):
+        conn.execute(text(stmt))
+
+
+def _classification_taxonomy(conn: Connection) -> None:
+    """v30: classification taxonomy registry (additive)."""
+    from bip.classification.ddl import V30_TAXONOMY
+
+    _apply_ddl(conn, V30_TAXONOMY)
+
+
+def _classification_assignments(conn: Connection) -> None:
+    """v31: classification subjects, assignments, evidence, reviews, summaries (additive)."""
+    from bip.classification.ddl import V31_ASSIGNMENTS
+
+    _apply_ddl(conn, V31_ASSIGNMENTS)
+
+
+def _unknown_discovery(conn: Connection) -> None:
+    """v32: unknown-discovery observations, clusters, candidates and run log (additive)."""
+    from bip.classification.ddl import V32_DISCOVERY
+
+    _apply_ddl(conn, V32_DISCOVERY)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial operational schema", _initial_schema),
     Migration(
@@ -462,6 +496,10 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(26, "BigQuery monthly scan ledger", _bigquery_usage),
     Migration(27, "free non-RPC intel snapshots and unseen ML tables", _external_intel_and_unseen_ml),
     Migration(28, "web intelligence scraper tables and FTS5 index", _web_intel_tables),
+    Migration(29, "storage-efficient genesis-to-present intelligence tables", _historical_genesis_tables),
+    Migration(30, "classification taxonomy registry", _classification_taxonomy),
+    Migration(31, "classification assignments and behaviour summaries", _classification_assignments),
+    Migration(32, "unknown discovery observations, clusters and candidates", _unknown_discovery),
 )
 assert MIGRATIONS[-1].version == schema.SCHEMA_VERSION  # noqa: S101 - import-time invariant
 

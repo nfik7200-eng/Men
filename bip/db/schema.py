@@ -33,7 +33,7 @@ from sqlalchemy import (
 
 from bip.db.types import UTCDateTime
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 32
 
 metadata = MetaData(
     naming_convention={
@@ -2145,4 +2145,174 @@ V28_TABLES = (
     web_intel_documents,
     web_intel_document_versions,
     web_intel_entities,
+)
+
+
+# ============================================================================ v29 tables
+# Storage-efficient genesis-to-present intelligence: bounded streaming, compact aggregates,
+# canonical content-hashed evidence deduplication, TTL raw buffer, reprocessing, and hard
+# protection guards.
+
+historical_stream_runs = Table(
+    "historical_stream_runs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("stream", String(40), nullable=False),
+    Column("mode", String(24), nullable=False),
+    Column("ruleset_hash", String(64), nullable=False),
+    Column("from_pos", Integer, nullable=True),
+    Column("to_pos", Integer, nullable=True),
+    Column("status", String(24), nullable=False),
+    Column("started_at", UTCDateTime, nullable=False),
+    Column("finished_at", UTCDateTime, nullable=True),
+    Column("blocks_processed", Integer, nullable=False, server_default="0"),
+    Column("transactions_examined", Integer, nullable=False, server_default="0"),
+    Column("relevant_retained", Integer, nullable=False, server_default="0"),
+    Column("raw_discarded", Integer, nullable=False, server_default="0"),
+    Column("storage_bytes_delta", Integer, nullable=False, server_default="0"),
+    Column("gaps_recorded", Integer, nullable=False, server_default="0"),
+    Column("provider_failures", Integer, nullable=False, server_default="0"),
+    Column("provider_failures_json", Text, nullable=False, server_default="[]"),
+    Column("providers_json", Text, nullable=False, server_default="[]"),
+    Column("message", String(500), nullable=True),
+    CheckConstraint(
+        "mode IN ('gap_fill', 'backward', 'reprocess', 'bigquery_solana', 'live_window')",
+        name="hist_stream_mode",
+    ),
+    CheckConstraint(
+        "status IN ('running', 'succeeded', 'partial', 'paused_budget', 'blocked', 'failed')",
+        name="hist_stream_status",
+    ),
+    Index("ix_hist_runs_chain_started", "chain", "started_at"),
+)
+"""Per-run telemetry for bounded genesis-to-present historical streaming."""
+
+historical_window_aggregates = Table(
+    "historical_window_aggregates",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("stream", String(40), nullable=False),
+    Column("from_pos", Integer, nullable=False),
+    Column("to_pos", Integer, nullable=False),
+    Column("blocks_processed", Integer, nullable=False, server_default="0"),
+    Column("empty_positions", Integer, nullable=False, server_default="0"),
+    Column("tx_examined", Integer, nullable=False, server_default="0"),
+    Column("tx_succeeded", Integer, nullable=False, server_default="0"),
+    Column("tx_failed", Integer, nullable=False, server_default="0"),
+    Column("native_volume_raw", String(100), nullable=False, server_default="0"),
+    Column("unique_addresses_est", Integer, nullable=False, server_default="0"),
+    Column("token_transfers_seen", Integer, nullable=False, server_default="0"),
+    Column("relevant_retained", Integer, nullable=False, server_default="0"),
+    Column("raw_discarded", Integer, nullable=False, server_default="0"),
+    Column("ruleset_hash", String(64), nullable=False),
+    Column("computed_at", UTCDateTime, nullable=False),
+    Column("protected", Boolean, nullable=False, server_default="0"),
+    CheckConstraint("to_pos >= from_pos", name="hist_agg_pos_order"),
+    UniqueConstraint("chain", "stream", "from_pos", "to_pos", "ruleset_hash"),
+    Index("ix_hist_agg_chain_pos", "chain", "stream", "from_pos"),
+)
+"""Compact per-window aggregates for unrelated historical activity (~150 bytes/window)."""
+
+evidence_blobs = Table(
+    "evidence_blobs",
+    metadata,
+    Column("sha256", String(64), primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("kind", String(40), nullable=False),
+    Column("ref_count", Integer, nullable=False, server_default="1"),
+    Column("size_bytes", Integer, nullable=False),
+    Column("compressed_bytes", Integer, nullable=False),
+    Column("body_zlib", LargeBinary, nullable=False),
+    Column("protected", Boolean, nullable=False, server_default="0"),
+    Column("protection_reason", String(120), nullable=True),
+    Column("first_seen_at", UTCDateTime, nullable=False),
+    Column("last_accessed_at", UTCDateTime, nullable=False),
+    Column("expires_at", UTCDateTime, nullable=True),
+    Index("ix_evidence_blobs_chain_kind", "chain", "kind"),
+    Index("ix_evidence_blobs_expires", "expires_at"),
+)
+"""Canonicalized, SHA-256 content-hashed deduplicated evidence payloads."""
+
+raw_response_buffer = Table(
+    "raw_response_buffer",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("sha256", String(64), nullable=False),
+    Column("chain", String(32), nullable=False),
+    Column("provider_id", String(64), nullable=False),
+    Column("method", String(64), nullable=False),
+    Column("position", Integer, nullable=True),
+    Column("item_ref", String(120), nullable=True),
+    Column("category", String(24), nullable=False),
+    Column("size_bytes", Integer, nullable=False),
+    Column("compressed_bytes", Integer, nullable=False),
+    Column("body_zlib", LargeBinary, nullable=False),
+    Column("fetched_at", UTCDateTime, nullable=False),
+    Column("expires_at", UTCDateTime, nullable=False),
+    Column("promoted_to_sha256", String(64), nullable=True),
+    CheckConstraint(
+        "category IN ('raw_buffer', 'on_demand_cache')",
+        name="raw_buf_category",
+    ),
+    Index("ix_raw_buf_lookup", "chain", "method", "item_ref"),
+    Index("ix_raw_buf_expires", "expires_at"),
+    Index("ix_raw_buf_sha", "sha256"),
+)
+"""Ephemeral TTL raw provider responses & on-demand cache; promoted to evidence_blobs if relevant."""
+
+historical_reprocess_runs = Table(
+    "historical_reprocess_runs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("chain", String(32), nullable=False),
+    Column("stream", String(40), nullable=False),
+    Column("old_ruleset_hash", String(64), nullable=True),
+    Column("new_ruleset_hash", String(64), nullable=False),
+    Column("from_pos", Integer, nullable=False),
+    Column("to_pos", Integer, nullable=False),
+    Column("status", String(20), nullable=False),
+    Column("windows_total", Integer, nullable=False, server_default="0"),
+    Column("windows_done", Integer, nullable=False, server_default="0"),
+    Column("findings_added", Integer, nullable=False, server_default="0"),
+    Column("findings_superseded", Integer, nullable=False, server_default="0"),
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("started_at", UTCDateTime, nullable=True),
+    Column("finished_at", UTCDateTime, nullable=True),
+    Column("detail", String(500), nullable=True),
+    CheckConstraint("to_pos >= from_pos", name="reproc_pos_order"),
+    CheckConstraint(
+        "status IN ('queued', 'running', 'completed', 'partial', 'failed')",
+        name="reproc_status",
+    ),
+    Index("ix_reproc_chain_status", "chain", "status"),
+)
+"""Queued and completed historical reprocessing runs triggered by detection/relevance rule changes."""
+
+storage_protection = Table(
+    "storage_protection",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("table_name", String(64), nullable=False),
+    Column("row_key", String(160), nullable=False),
+    Column("reason", String(40), nullable=False),
+    Column("detail", String(300), nullable=True),
+    Column("created_at", UTCDateTime, nullable=False),
+    CheckConstraint(
+        "reason IN ('watched_entity', 'confirmed_finding', 'audit_record', 'raw_ref_referenced', 'manual_hold')",
+        name="storage_prot_reason",
+    ),
+    UniqueConstraint("table_name", "row_key", "reason"),
+    Index("ix_storage_prot_table", "table_name", "row_key"),
+)
+"""Hard protection markers preventing silent eviction of watched, confirmed, or audit records."""
+
+V29_TABLES = (
+    historical_stream_runs,
+    historical_window_aggregates,
+    evidence_blobs,
+    raw_response_buffer,
+    historical_reprocess_runs,
+    storage_protection,
 )
