@@ -28,3 +28,10 @@ frontend/*.tsbuildinfo
 
 # Superpowers plan workspaces (local scratch)
 .superpowers/
+# Local databases and editor/agent scratch
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+.claude/settings.local.json
+.serena/
