@@ -92,6 +92,7 @@ def load_recorded_gaps(repo: Repository, chain: str = "ethereum") -> list[GapRan
     store = CheckpointStore(repo)
     gap_statuses = (
         CoverageStatus.SKIPPED,
+        CoverageStatus.INCOMPLETE,
         CoverageStatus.FAILED,
         CoverageStatus.PROVIDER_UNAVAILABLE,
     )
@@ -241,7 +242,7 @@ class LowPriorityGapBackfill:
                 ),
             )
 
-        budget = CallBudget.create(self._max_rpc_calls, 30.0)
+        budget = CallBudget.create(self._max_rpc_calls, 60.0)
         adapter = EthereumAdapter(self._router, budget=budget, chain=self._chain)
         collector = ChainCollector(self._router, self._repo, self._settings, chain=self._chain)
         stream = StreamRef(self._chain, "collector")

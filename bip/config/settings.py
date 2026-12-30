@@ -137,7 +137,8 @@ class DatabaseSettings(BaseModel):
 
     filename: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.\-]{1,64}\.sqlite3$")] = "bip.sqlite3"
     """File name inside ``<data_root>/operational/``. Never a path."""
-    busy_timeout_ms: Annotated[int, Field(ge=0, le=60_000)] = 5_000
+    busy_timeout_ms: Annotated[int, Field(ge=0, le=120_000)] = 30_000
+    synchronous: Literal["OFF", "NORMAL", "FULL"] = "NORMAL"
 
 
 class RpcSettings(BaseModel):
@@ -187,8 +188,8 @@ class IngestSettings(BaseModel):
     """Ethereum transactions stored without a receipt that are re-fetched per wallet run."""
     repair_max_attempts: Annotated[int, Field(ge=1, le=20)] = 5
     """Failed fetches after which a placeholder or partial row is no longer retried."""
-    run_deadline_s: Annotated[float, Field(gt=0, le=180)] = 90.0
-    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=500)] = 150
+    run_deadline_s: Annotated[float, Field(gt=0, le=300)] = 90.0
+    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=1_500)] = 150
 
     @model_validator(mode="after")
     def _limits(self) -> Self:
@@ -265,7 +266,7 @@ class WorkersSettings(BaseModel):
     watchlist_refresh_wallets_per_tick: Annotated[int, Field(ge=1, le=20)] = 2
     collector_enabled: bool = False
     """Contacts providers (``chain_scan`` job). Requires explicit approval."""
-    collector_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
+    collector_interval_minutes: Annotated[int, Field(ge=1, le=24 * 60)] = 30
     solana_collector_enabled: bool = False
     """Contacts providers (``solana_scan`` job). Requires explicit approval."""
     solana_collector_interval_minutes: Annotated[int, Field(ge=1, le=24 * 60)] = 5
@@ -276,7 +277,7 @@ class WorkersSettings(BaseModel):
     backfill_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
     gap_recovery_enabled: bool = False
     """Contacts providers (``gap_recovery`` job). Requires explicit approval."""
-    gap_recovery_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 120
+    gap_recovery_interval_minutes: Annotated[int, Field(ge=1, le=24 * 60)] = 120
     memory_enabled: bool = False
     """Refresh intelligence memory from stored data (``memory_refresh`` job; local only)."""
     memory_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 60
@@ -321,7 +322,7 @@ class WorkersSettings(BaseModel):
     """Check stored chain freshness and raise deduplicated alerts when stale (local only)."""
     freshness_watchdog_interval_minutes: Annotated[int, Field(ge=5, le=24 * 60)] = 30
     gap_backfill_enabled: bool = False
-    gap_backfill_interval_minutes: Annotated[int, Field(ge=5, le=1440)] = 30
+    gap_backfill_interval_minutes: Annotated[int, Field(ge=1, le=1440)] = 30
     gap_backfill_max_blocks_per_run: Annotated[int, Field(ge=1, le=200)] = 10
     gap_backfill_max_rpc_calls_per_run: Annotated[int, Field(ge=2, le=500)] = 25
     gap_backfill_min_spare_budget_ratio: Annotated[float, Field(ge=0.0, le=1.0)] = 0.25
@@ -368,7 +369,7 @@ class CollectorSettings(BaseModel):
     record the skipped range as a coverage gap instead of reading ever-staler blocks."""
     min_native_value_eth: Annotated[int, Field(ge=1, le=1_000_000)] = 10
     """A top-level native transfer is stored when it moves at least this much ETH."""
-    max_receipts_per_run: Annotated[int, Field(ge=1, le=500)] = 40
+    max_receipts_per_run: Annotated[int, Field(ge=1, le=1_000)] = 40
     max_receipts_per_block: Annotated[int, Field(ge=0, le=200)] = 0
     """Receipts fetched per run (creations and large transfers each need one)."""
     max_pools_per_run: Annotated[int, Field(ge=0, le=100)] = 10
@@ -377,12 +378,12 @@ class CollectorSettings(BaseModel):
     """Scan ERC-20 ``Transfer`` logs of the planned range (topic filter only, no address)."""
     max_new_tokens_per_run: Annotated[int, Field(ge=0, le=100)] = 8
     """New tokens whose first transaction is stored as evidence (transaction and receipt calls)."""
-    max_token_transfers_per_run: Annotated[int, Field(ge=0, le=5000)] = 500
+    max_token_transfers_per_run: Annotated[int, Field(ge=0, le=50_000)] = 500
     """Transfers of tokens with a known pool stored per run (feeds whale and holder detectors)."""
     max_reserve_pools: Annotated[int, Field(ge=0, le=200)] = 100
     """Known v2-style pools whose ``Sync`` events are read per run (one address-filtered call)."""
     max_reserve_updates_per_run: Annotated[int, Field(ge=0, le=2000)] = 500
-    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=500)] = 150
+    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=1_500)] = 150
     run_deadline_s: Annotated[float, Field(gt=0, le=180)] = 90.0
     extra_factories: Annotated[tuple[str, ...], NoDecode] = ()
     """Extra pool factories (``0x`` addresses, comma-separated in the environment) the operator
@@ -461,8 +462,8 @@ class SolanaCollectorSettings(BaseModel):
     """SPL transfers stored per run; any beyond are recorded as an incomplete coverage range."""
     max_slot_attempts: Annotated[int, Field(ge=1, le=10)] = 3
     """Failed reads of one slot before it is given up as a recorded gap (e.g. an oversize block)."""
-    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=150)] = 150
-    run_deadline_s: Annotated[float, Field(gt=0, le=90)] = 90.0
+    max_rpc_calls_per_run: Annotated[int, Field(ge=1, le=1_500)] = 150
+    run_deadline_s: Annotated[float, Field(gt=0, le=180)] = 90.0
 
 
 class BackfillSettings(BaseModel):

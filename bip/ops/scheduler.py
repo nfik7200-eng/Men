@@ -1,13 +1,16 @@
-"""A small, bounded, in-process job scheduler.
+"""A small, bounded, in-process job scheduler with independent concurrency lanes.
 
-One daemon thread runs due jobs one at a time, so jobs never overlap and never run in parallel
-with each other. Each execution is recorded in ``job_runs`` (health survives a restart); a run
-left ``running`` by a crash is closed as an error on start. A failing job backs off exponentially
-up to a cap instead of hammering. A job that finds its lock held reports ``skipped:``, which is not
-a failure.
+Jobs in the same lane run sequentially and never overlap. Jobs in distinct lanes (for example,
+per-chain scan lanes scan:ethereum, scan:solana, scan:base, scan:arbitrum, scan:bnb vs the
+default analysis/ML lane) run concurrently so long ML or enrichment jobs never starve live
+chain scanning.
 
-The scheduler is off by default (``workers.enabled``). Jobs that contact providers declare it
-(``contacts_providers``) and are only registered when separately enabled.
+Each execution is recorded in job_runs (health survives a restart); a run left running by
+a crash is closed as an error on start. A failing job backs off exponentially up to a cap instead
+of hammering. A job that finds its lock held reports skipped:, which is not a failure.
+
+The scheduler is off by default (workers.enabled). Jobs that contact providers declare it
+(contacts_providers) and are only registered when separately enabled.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ class Job:
     run: Callable[[], str]
     description: str = ""
     contacts_providers: bool = False
+    lane: str = "default"
 
 
 @dataclass(slots=True)
@@ -66,8 +70,17 @@ class Scheduler:
         self._poll = poll_seconds
         self._max_backoff = max_backoff
         self._state: dict[str, _State] = {}
-        self._exec_lock = threading.Lock()
+        self._lanes: dict[str, list[Job]] = {}
+        for j in jobs:
+            self._lanes.setdefault(j.lane, []).append(j)
+        if not self._lanes:
+            self._lanes["default"] = []
+        self._lane_locks: dict[str, threading.Lock] = {
+            lane: threading.Lock() for lane in self._lanes
+        }
+        self._exec_lock = self._lane_locks.get("default") or next(iter(self._lane_locks.values()))
         self._stop = threading.Event()
+        self._threads: dict[str, threading.Thread] = {}
         self._thread: threading.Thread | None = None
         self._initialise()
 
@@ -92,33 +105,53 @@ class Scheduler:
                 self._state[name] = _State(next_due=max(due, now) if last is None else due)
 
     def start(self) -> None:
-        if self._thread is not None:
+        if self._threads:
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="bip-scheduler", daemon=True)
-        self._thread.start()
+        for lane in self._lanes:
+            t = threading.Thread(
+                target=self._loop_lane,
+                args=(lane,),
+                name=f"bip-scheduler-{lane}",
+                daemon=True,
+            )
+            t.start()
+            self._threads[lane] = t
+        self._thread = self._threads.get("default") or next(iter(self._threads.values()), None)
 
     def stop(self, timeout: float = 10.0) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout)
-            self._thread = None
+        for t in list(self._threads.values()):
+            t.join(timeout)
+        self._threads.clear()
+        self._thread = None
 
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return any(t.is_alive() for t in self._threads.values())
 
-    def _loop(self) -> None:
-        while not self._stop.wait(self._poll):
+    def _loop_lane(self, lane: str) -> None:
+        poll = min(self._poll, 10.0) if lane.startswith("scan:") else self._poll
+        while not self._stop.wait(poll):
             try:
-                self.tick()
+                self.tick_lane(lane)
             except Exception:
-                log.exception("scheduler tick failed")
+                log.exception("scheduler tick failed for lane %s", lane)
 
     # ------------------------------------------------------------------ execution
 
+    def tick_lane(self, lane: str) -> list[str]:
+        """Run every due job in lane, one at a time. Returns the names that ran."""
+        ran: list[str] = []
+        for job in self._lanes.get(lane, ()):
+            if self._stop.is_set():
+                break
+            if self._clock() >= self._state[job.name].next_due and self._execute(job):
+                ran.append(job.name)
+        return ran
+
     def tick(self) -> list[str]:
-        """Run every job that is due, one at a time. Returns the names that ran."""
+        """Run every job that is due across all lanes. Returns the names that ran."""
         ran: list[str] = []
         for name, job in self._jobs.items():
             if self._clock() >= self._state[name].next_due and self._execute(job):
@@ -134,7 +167,8 @@ class Scheduler:
         return next(s for s in self.status() if s["job"] == name)["last_run"] or {}
 
     def _execute(self, job: Job) -> bool:
-        if not self._exec_lock.acquire(blocking=False):
+        lock = self._lane_locks[job.lane]
+        if not lock.acquire(blocking=False):
             return False
         state = self._state[job.name]
         try:
@@ -155,8 +189,6 @@ class Scheduler:
                 state.failures += 1
                 delay = min(job.interval * (2**state.failures), self._max_backoff)
             elif status == "skipped" and "in progress" in detail:
-                # A busy ingestion lock is not this job's failure, and waiting a whole interval
-                # would let live collection fall behind while a historical run held the lock.
                 delay = min(job.interval, SKIPPED_RETRY)
             else:
                 state.failures = 0
@@ -165,7 +197,7 @@ class Scheduler:
             return True
         finally:
             state.running = False
-            self._exec_lock.release()
+            lock.release()
 
     def _open(self, job: str, started: datetime) -> int:
         with self._repo.transaction() as conn:
@@ -197,6 +229,7 @@ class Scheduler:
                 out.append(
                     {
                         "job": name,
+                        "lane": job.lane,
                         "description": job.description,
                         "interval_seconds": int(job.interval.total_seconds()),
                         "contacts_providers": job.contacts_providers,

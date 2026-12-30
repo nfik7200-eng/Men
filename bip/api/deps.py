@@ -112,6 +112,14 @@ class AppContext:
     """Set while sign-in is required and no user exists (``POST /auth/bootstrap``)."""
     setup_cleared: set[str] = field(default_factory=set[str])
     """Setup entries cleared since the settings were loaded (pending until a restart)."""
+    chain_ingest_locks: dict[str, threading.Lock] = field(default_factory=dict)
+
+    def chain_lock(self, chain: str) -> threading.Lock:
+        lock = self.chain_ingest_locks.get(chain)
+        if lock is None:
+            lock = threading.Lock()
+            self.chain_ingest_locks[chain] = lock
+        return lock
 
 
 def get_context(request: Request) -> AppContext:

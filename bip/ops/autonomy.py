@@ -105,7 +105,7 @@ def run_auto_promote(ctx: AppContext) -> dict[str, Any]:
     if remaining == 0:
         # Rotate out oldest stale auto-promoted entries (>14d) so the watchlist does not stall.
         cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
-        stale = sorted([e for e in wl.entries if (e.note or '').startswith(('auto-promoted', 'from signal ')) and str(e.created_at) < cutoff], key=lambda e: str(e.created_at))[: w.auto_promote_max_per_run]
+        stale = sorted([e for e in wl.entries if (e.note or '').startswith(('auto-promoted', 'from signal ')) and str(getattr(e, 'added_at', getattr(e, 'created_at', ''))) < cutoff], key=lambda e: str(getattr(e, 'added_at', getattr(e, 'created_at', ''))))[: w.auto_promote_max_per_run]
         if stale:
             with ctx.repo.transaction() as conn:
                 conn.execute(schema.watchlist_entries.delete().where(schema.watchlist_entries.c.id.in_([e.id for e in stale])))

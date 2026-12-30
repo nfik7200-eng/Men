@@ -88,6 +88,7 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Read the next few finalized Ethereum blocks for contract creations and large "
                 "native transfers. CONTACTS PROVIDERS.",
                 contacts_providers=True,
+                lane="scan:ethereum",
             )
         )
     if w.solana_collector_enabled:
@@ -99,6 +100,7 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 "Read the next few finalized Solana slots for new mints, programs, pools and "
                 "large SOL transfers. CONTACTS PROVIDERS.",
                 contacts_providers=True,
+                lane="scan:solana",
             )
         )
     if w.memory_enabled:
@@ -213,10 +215,11 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                 Job(
                     f"{chain}_gap_recovery",
                     timedelta(minutes=w.gap_recovery_interval_minutes),
-                    lambda c=chain: _bounded(ctx, lambda: ctx.gap_recovery.run(c)),
+                    lambda c=chain: _bounded_chain(ctx, c, lambda: ctx.gap_recovery.run(c)),
                     f"Re-read a few positions of unresolved {chain} coverage gaps. "
                     "CONTACTS PROVIDERS.",
                     contacts_providers=True,
+                    lane=f"scan:{chain}",
                 )
             )
     if w.auto_promote_enabled:
@@ -257,15 +260,22 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
             )
         )
     if w.gap_backfill_enabled:
-        jobs.append(
-            Job(
-                "ethereum_gap_backfill",
-                timedelta(minutes=w.gap_backfill_interval_minutes),
-                lambda: _gap_backfill(ctx, 'ethereum'),
-                "Low-priority spare-budget fill of recorded Ethereum block gaps. CONTACTS PROVIDERS.",
-                contacts_providers=True,
+        bf_chains = ["ethereum"]
+        if w.extra_evm_scan_enabled:
+            for c in w.extra_evm_chains:
+                if c not in bf_chains and c in ctx.settings.enabled_chains:
+                    bf_chains.append(c)
+        for bf_chain in bf_chains:
+            jobs.append(
+                Job(
+                    f"{bf_chain}_gap_backfill",
+                    timedelta(minutes=w.gap_backfill_interval_minutes),
+                    lambda c=bf_chain: _gap_backfill(ctx, c),
+                    f"Low-priority spare-budget fill of recorded {bf_chain} block gaps. CONTACTS PROVIDERS.",
+                    contacts_providers=True,
+                    lane=f"scan:{bf_chain}",
+                )
             )
-        )
     if w.extra_evm_scan_enabled:
         for extra_chain in w.extra_evm_chains:
             jobs.append(
@@ -275,6 +285,7 @@ def build_jobs(ctx: AppContext, backups: BackupService) -> list[Job]:
                     lambda c=extra_chain: _extra_evm_scan(ctx, c),
                     f"Bounded finalized {extra_chain} block scan with jump-to-head lag protection. CONTACTS PROVIDERS.",
                     contacts_providers=True,
+                    lane=f"scan:{extra_chain}",
                 )
             )
     if w.worthy_wallets_enabled:
@@ -516,6 +527,23 @@ def _bounded(ctx: AppContext, run: Callable[[], dict[str, Any]]) -> str:
     return f"{m['chain']} {m['worker']} {m['status']}: {m['message']}"[:300]
 
 
+def _bounded_chain(ctx: AppContext, chain: str, run: Callable[[], dict[str, Any]]) -> str:
+    from bip.api.deps import INGEST_RESERVE_BYTES
+
+    try:
+        ctx.disk_guard.require(INGEST_RESERVE_BYTES)
+    except StorageLimitError as exc:
+        return f"skipped: storage guard refused ({exc})"
+    lock = ctx.chain_lock(chain)
+    if not lock.acquire(blocking=False):
+        return f"skipped: a {chain} ingestion run is in progress"
+    try:
+        m = run()
+    finally:
+        lock.release()
+    return f"{m['chain']} {m['worker']} {m['status']}: {m['message']}"[:300]
+
+
 def _discovery(ctx: AppContext) -> str:
     if not ctx.discovery_lock.acquire(blocking=False):
         return "skipped: a discovery pass is already running"
@@ -600,12 +628,13 @@ def _chain_scan(ctx: AppContext) -> str:
         ctx.disk_guard.require(INGEST_RESERVE_BYTES)
     except StorageLimitError as exc:
         return f"skipped: storage guard refused ({exc})"
-    if not ctx.ingest_lock.acquire(blocking=False):
-        return "skipped: an ingestion run is in progress"
+    lock = ctx.chain_lock("ethereum")
+    if not lock.acquire(blocking=False):
+        return "skipped: an ethereum ingestion run is in progress"
     try:
         m = ctx.collector.run()
     finally:
-        ctx.ingest_lock.release()
+        lock.release()
     return (
         f"{m['status']}: {m['blocks_scanned']} block(s), {m['contract_creations_stored']} "
         f"creation(s), {m['large_transfers_stored']} large transfer(s)"
@@ -619,12 +648,13 @@ def _solana_scan(ctx: AppContext) -> str:
         ctx.disk_guard.require(INGEST_RESERVE_BYTES)
     except StorageLimitError as exc:
         return f"skipped: storage guard refused ({exc})"
-    if not ctx.ingest_lock.acquire(blocking=False):
-        return "skipped: an ingestion run is in progress"
+    lock = ctx.chain_lock("solana")
+    if not lock.acquire(blocking=False):
+        return "skipped: a solana ingestion run is in progress"
     try:
         m = ctx.solana_collector.run()
     finally:
-        ctx.ingest_lock.release()
+        lock.release()
     return (
         f"{m['status']}: {m['slots_scanned']} slot(s), {m['mints_found']} mint(s), "
         f"{m['programs_found']} program(s), {m['pools_found']} pool(s)"
@@ -712,23 +742,40 @@ def _freshness_watchdog(ctx: AppContext) -> str:
 def _gap_backfill(ctx: AppContext, chain: str = 'ethereum') -> str:
     from bip.ingest.gap_backfill import LowPriorityGapBackfill
 
-    w = ctx.settings.workers
-    worker = LowPriorityGapBackfill(
-        ctx.router,
-        ctx.repo,
-        ctx.settings,
-        chain=chain,
-        max_blocks_per_run=w.gap_backfill_max_blocks_per_run,
-        max_rpc_calls_per_run=w.gap_backfill_max_rpc_calls_per_run,
-        min_spare_budget_ratio=w.gap_backfill_min_spare_budget_ratio,
-    )
-    return worker.run().summary()
+    lock = ctx.chain_lock(chain)
+    if not lock.acquire(blocking=False):
+        return f"skipped: a {chain} ingestion run is in progress"
+    try:
+        w = ctx.settings.workers
+        worker = LowPriorityGapBackfill(
+            ctx.router,
+            ctx.repo,
+            ctx.settings,
+            chain=chain,
+            max_blocks_per_run=w.gap_backfill_max_blocks_per_run,
+            max_rpc_calls_per_run=w.gap_backfill_max_rpc_calls_per_run,
+            min_spare_budget_ratio=w.gap_backfill_min_spare_budget_ratio,
+        )
+        return worker.run().summary()
+    finally:
+        lock.release()
 
 
 def _extra_evm_scan(ctx: AppContext, chain: str) -> str:
+    from bip.api.deps import INGEST_RESERVE_BYTES
     from bip.ingest.collector import ChainCollector
 
-    res = ChainCollector(ctx.router, ctx.repo, ctx.settings, chain=chain).run()
+    try:
+        ctx.disk_guard.require(INGEST_RESERVE_BYTES)
+    except StorageLimitError as exc:
+        return f"skipped: storage guard refused ({exc})"
+    lock = ctx.chain_lock(chain)
+    if not lock.acquire(blocking=False):
+        return f"skipped: a {chain} ingestion run is in progress"
+    try:
+        res = ChainCollector(ctx.router, ctx.repo, ctx.settings, chain=chain).run()
+    finally:
+        lock.release()
     return f"{chain}: status={res.get('status')} blocks={res.get('blocks_scanned', 0)}"
 
 

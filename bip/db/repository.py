@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
+import random
+import time
 from datetime import datetime
 
 from pydantic import ValidationError
@@ -62,17 +64,51 @@ class Repository:
     def engine(self) -> Engine:
         return self._engine
 
+    @staticmethod
+    def _is_sqlite_lock(exc: BaseException) -> bool:
+        msg = str(exc).lower()
+        return "database is locked" in msg or "database is busy" in msg or "locking protocol" in msg
+
     @contextmanager
     def _tx(self) -> Generator[Connection]:
+        max_attempts = 4
+        conn_cm = None
+        conn: Connection | None = None
+        for attempt in range(max_attempts):
+            try:
+                conn_cm = self._engine.begin()
+                conn = conn_cm.__enter__()
+                break
+            except SQLAlchemyError as exc:
+                if self._is_sqlite_lock(exc) and attempt < max_attempts - 1:
+                    time.sleep(0.05 * (2**attempt) + random.uniform(0.0, 0.05))
+                    continue
+                raise DatabaseError(f"database operation failed: {type(exc).__name__}") from exc
+        assert conn_cm is not None and conn is not None  # noqa: S101
+        exc_info: tuple[type[BaseException] | None, BaseException | None, object] = (None, None, None)
         try:
-            with self._engine.begin() as conn:
-                yield conn
-        except (DuplicateRecordError, RecordNotFoundError, InvalidRecordError):
+            yield conn
+        except (DuplicateRecordError, RecordNotFoundError, InvalidRecordError) as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
             raise
         except IntegrityError as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
             raise DuplicateRecordError("record violates a uniqueness or integrity rule") from exc
         except SQLAlchemyError as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
             raise DatabaseError(f"database operation failed: {type(exc).__name__}") from exc
+        except BaseException as exc:
+            exc_info = (type(exc), exc, exc.__traceback__)
+            raise
+        finally:
+            try:
+                conn_cm.__exit__(*exc_info)  # type: ignore[arg-type]
+            except IntegrityError as exc:
+                if exc_info[0] is None:
+                    raise DuplicateRecordError("record violates a uniqueness or integrity rule") from exc
+            except SQLAlchemyError as exc:
+                if exc_info[0] is None:
+                    raise DatabaseError(f"database operation failed: {type(exc).__name__}") from exc
 
     def transaction(self) -> AbstractContextManager[Connection]:
         """Public transaction scope with the same error mapping as repository methods."""

@@ -510,13 +510,20 @@ def database_path(settings: Settings) -> Path:
     return root.layer_path(Layer.OPERATIONAL, settings.database.filename)
 
 
-def _configure_sqlite(engine: Engine, busy_timeout_ms: int) -> None:
+def _configure_sqlite(
+    engine: Engine, busy_timeout_ms: int, synchronous: str = "NORMAL"
+) -> None:
+    sync_mode = synchronous.upper() if synchronous.upper() in ("OFF", "NORMAL", "FULL") else "NORMAL"
+
     @event.listens_for(engine, "connect")
     def _on_connect(dbapi_conn: sqlite3.Connection, _record: object) -> None:  # pyright: ignore[reportUnusedFunction]
         cursor = dbapi_conn.cursor()
         cursor.execute("PRAGMA foreign_keys = ON")
         cursor.execute("PRAGMA journal_mode = WAL")
+        cursor.execute(f"PRAGMA synchronous = {sync_mode}")
         cursor.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
+        cursor.execute("PRAGMA cache_size = -16000")
+        cursor.execute("PRAGMA temp_store = MEMORY")
         cursor.close()
 
 
@@ -530,8 +537,12 @@ def create_db_engine(settings: Settings, *, create_root: bool = True) -> Engine:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise DatabaseError(f"cannot create database directory: {exc.strerror}") from None
-    engine = create_engine(URL.create("sqlite+pysqlite", database=str(path)))
-    _configure_sqlite(engine, settings.database.busy_timeout_ms)
+    timeout_s = max(5.0, settings.database.busy_timeout_ms / 1000.0)
+    engine = create_engine(
+        URL.create("sqlite+pysqlite", database=str(path)),
+        connect_args={"timeout": timeout_s},
+    )
+    _configure_sqlite(engine, settings.database.busy_timeout_ms, settings.database.synchronous)
     migrate(engine)
     return engine
 
