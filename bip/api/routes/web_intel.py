@@ -11,6 +11,7 @@ from pydantic import Field
 from bip.api.deps import Context, WritableContext
 from bip.api.errors import error_response
 from bip.api.schemas import Body
+from bip.contracts.blockchain import ChainId as ChainName
 from bip.core.exceptions import UnsafeURLError
 from bip.research.llm import build_provider
 from bip.web_intel.service import WebIntelService
@@ -240,10 +241,67 @@ def list_web_intel_entities(
 
 @router.get("/correlate/{chain}/{address}")
 def correlate_web_intel_address(
-    chain: Literal["ethereum", "solana"],
+    chain: ChainName,
     address: Annotated[str, PathParam(min_length=20, max_length=100)],
     ctx: Context,
 ) -> J:
     """Correlate an Ethereum or Solana address with unverified web intelligence mentions & BIP tables."""
     svc = _service(ctx)
     return svc.correlate_address(chain, address)
+
+
+# --------------------------------------------------------------- external claims
+# Read-only views over candidate classification claims derived from web documents.
+# Every item is an external claim (evidence_class="external_claim") and is never a verified label.
+
+
+@router.get("/claims")
+def list_web_intel_claims(
+    ctx: Context,
+    chain: str | None = None,
+    subject: str | None = None,
+    candidate_label: str | None = None,
+    taxonomy_domain: str | None = None,
+    subject_kind: Literal["document", "entity"] | None = None,
+    review_status: Literal["proposed", "accepted", "rejected", "superseded"] | None = "proposed",
+    source_key: str | None = None,
+    min_confidence: Annotated[float | None, Query(ge=0.0, le=1.0)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> J:
+    """Search external classification claims by address, candidate label, domain, or source."""
+    svc = _service(ctx)
+    claims = svc.list_claims(
+        chain=chain,
+        subject_value=subject,
+        candidate_label=candidate_label,
+        taxonomy_domain=taxonomy_domain,
+        subject_kind=subject_kind,
+        review_status=review_status,
+        source_key=source_key,
+        min_confidence=min_confidence,
+        limit=limit,
+    )
+    return {"count": len(claims), "evidence_class": "external_claim", "claims": claims}
+
+
+@router.get("/claims/summary")
+def web_intel_claims_summary(ctx: Context) -> J:
+    """Counts of external claims by taxonomy domain and candidate label."""
+    return _service(ctx).claims_summary()
+
+
+@router.get("/claims/address/{chain}/{address}")
+def web_intel_claims_for_address(
+    chain: ChainName,
+    address: Annotated[str, PathParam(min_length=20, max_length=100)],
+    ctx: Context,
+) -> J:
+    """External claims about an address, kept separate from BIP labels and on-chain data."""
+    return _service(ctx).claims_for_address(chain, address)
+
+
+@router.get("/sources/reliability")
+def web_intel_source_reliability(ctx: Context) -> J:
+    """Reliability priors used to weight external claims per source."""
+    items = _service(ctx).source_reliability_overview()
+    return {"count": len(items), "sources": items}

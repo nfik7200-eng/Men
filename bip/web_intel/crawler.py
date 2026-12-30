@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
@@ -21,6 +21,7 @@ from bip.web_intel.compliance import (
     DomainRateLimiter,
     RobotsCache,
     canonicalize_url,
+    resolve_feed_link,
     url_matches_rules,
     validate_scrape_url,
 )
@@ -115,6 +116,28 @@ def _fetch_http_once(
         return None, None, {}, "", f"fetch_error:{type(exc).__name__}"
 
 
+def _feed_entry_item(
+    synth_url: str, canon: str, status: int | None, fitem: dict[str, Any]
+) -> dict[str, Any]:
+    from html import escape
+
+    return {
+        "url": synth_url,
+        "canonical_url": canon,
+        "http_status": status,
+        "content_type": "application/xml+feed",
+        "headers": {},
+        "body": (
+            f"<html><head><title>{escape(str(fitem['title']))}</title></head>"
+            f"<body><p>{fitem.get('summary') or ''}</p></body></html>"
+        ),
+        "fetched_at": datetime.now(UTC).isoformat(),
+        "depth": 0,
+        "source_kind": "feed_entry",
+        "feed_meta": fitem,
+    }
+
+
 def run_http_crawl(
     source: dict[str, Any],
     settings: WebIntelSettings,
@@ -130,6 +153,12 @@ def run_http_crawl(
     rate_limit_rps = float(source.get("rate_limit_rps", settings.default_rate_limit_rps))
     max_depth = int(source.get("max_depth", settings.default_max_depth))
     budget = int(source.get("request_budget", settings.default_request_budget))
+    synthetic_count = 0
+    selectors = source.get("selectors")
+    feed_mode = (
+        cast(dict[str, Any], selectors).get("feed_mode", "") if isinstance(selectors, dict) else ""
+    )
+    feed_content_only = str(feed_mode).lower() == "content"
     allowed_domains = list(source.get("allowed_domains") or [])
     allow_patterns = list(source.get("allow_patterns") or [])
     deny_patterns = list(source.get("deny_patterns") or [])
@@ -194,10 +223,39 @@ def run_http_crawl(
         )
         if status == 200 and body:
             for fitem in parse_feed(body):
-                if fitem.get("url"):
-                    _enqueue(str(fitem["url"]), 0, "feed_item", fitem)
+                feed_link = (
+                    resolve_feed_link(
+                        str(fitem["url"]),
+                        allowed_domains=allowed_domains,
+                        allow_patterns=allow_patterns,
+                        deny_patterns=deny_patterns,
+                    )
+                    if fitem.get("url")
+                    else None
+                )
+                if feed_content_only:
+                    # Use the feed-provided article body; do not request article pages.
+                    if fitem.get("title") and synthetic_count < budget:
+                        synth_url = feed_entry_synthetic_url(clean_feed, fitem)
+                        canon = canonicalize_url(synth_url)
+                        if canon not in seen:
+                            seen.add(canon)
+                            synthetic_count += 1
+                            items.append(_feed_entry_item(synth_url, canon, status, fitem))
+                    continue
+                if feed_link:
+                    _enqueue(feed_link, 0, "feed_item", fitem)
+                elif fitem.get("url"):
+                    # Has its own link but outside this source's rules: keep the summary only if
+                    # budget remains (never bypass the request budget).
+                    if fitem.get("title") and synthetic_count < budget:
+                        synth_url = feed_entry_synthetic_url(clean_feed, fitem)
+                        canon = canonicalize_url(synth_url)
+                        if canon not in seen:
+                            seen.add(canon)
+                            synthetic_count += 1
+                            items.append(_feed_entry_item(synth_url, canon, status, fitem))
                 elif fitem.get("title"):
-                    # Feed entry without its own link: keep it as a distinct synthetic entry
                     synth_url = feed_entry_synthetic_url(clean_feed, fitem)
                     canon = canonicalize_url(synth_url)
                     if canon in seen:
@@ -350,6 +408,7 @@ def run_scrapy_crawl(
         "feed_urls": list(source.get("feed_urls") or []),
         "sitemap_urls": list(source.get("sitemap_urls") or []),
         "allowed_domains": list(source.get("allowed_domains") or []),
+        "selectors": dict(source.get("selectors") or {}),
         "allow_patterns": list(source.get("allow_patterns") or []),
         "deny_patterns": list(source.get("deny_patterns") or []),
         "respect_robots_txt": bool(source.get("respect_robots_txt", True)),
@@ -367,24 +426,48 @@ def run_scrapy_crawl(
         out_path = Path(tmpdir) / "out.jsonl"
         cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
 
-        timeout_s = scrapy_subprocess_timeout_s(cfg["request_budget"])
-        proc = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "bip.web_intel.scrapy_runner", str(cfg_path), str(out_path)],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
+        timeout_s = scrapy_subprocess_timeout_s(
+            int(source.get("request_budget", settings.default_request_budget))
         )
+        notes: list[str] = []
+        timed_out = False
+        returncode: int | None = None
+        stderr_text = ""
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [sys.executable, "-m", "bip.web_intel.scrapy_runner", str(cfg_path), str(out_path)],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            returncode = proc.returncode
+            stderr_text = proc.stderr or ""
+        except subprocess.TimeoutExpired as exc:
+            # Keep whatever the spider already wrote instead of failing the whole run and
+            # discarding fetched pages (live runs of trail_of_bits_blog timed out this way).
+            timed_out = True
+            notes.append(f"scrapy_timeout_after_{timeout_s:.0f}s_partial_results_kept")
+            raw_err = exc.stderr
+            if isinstance(raw_err, bytes):
+                stderr_text = raw_err.decode("utf-8", errors="replace")
+            elif raw_err:
+                stderr_text = str(raw_err)
         items: list[dict[str, Any]] = []
         if out_path.exists():
             for line in out_path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
-                if line:
+                if not line:
+                    continue
+                try:
                     items.append(json.loads(line))
-        notes: list[str] = []
-        if proc.returncode != 0:
-            err_tail = (proc.stderr or "").strip()[-400:]
-            notes.append(f"scrapy_exit_{proc.returncode}:{err_tail}")
+                except ValueError:
+                    continue  # truncated final line after a kill
+        if timed_out:
+            notes.append(f"scrapy_partial_items:{len(items)}")
+        elif returncode != 0:
+            err_tail = stderr_text.strip()[-400:]
+            notes.append(f"scrapy_exit_{returncode}:{err_tail}")
         return CrawlExecutionResult(engine_used="scrapy", items=items, notes=notes)
 
 

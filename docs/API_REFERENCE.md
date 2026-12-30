@@ -51,7 +51,7 @@ The live, machine-readable contract is served at `/api/v1/openapi.json` (interac
 
 ## Routes
 
-250 routes in 23 groups.
+285 routes in 25 groups.
 
 ### auth
 
@@ -142,6 +142,123 @@ Parameters: `chain` (path, required): string (len>=1, len<=32)
 
 </details>
 
+### classification
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/classification/candidates` | viewer | Candidates |
+| GET | `/api/v1/classification/candidates/{candidate_id}` | viewer | Candidate Detail |
+| POST | `/api/v1/classification/candidates/{candidate_id}/review` | admin | Candidate Review: A person approves (creates a curated concept), merges, rejects a candidate. |
+| GET | `/api/v1/classification/entities/{chain}/{ref}` | viewer | Entity |
+| GET | `/api/v1/classification/entities/{chain}/{ref}/evidence` | viewer | Entity Evidence |
+| GET | `/api/v1/classification/entities/{chain}/{ref}/history` | viewer | Entity History |
+| GET | `/api/v1/classification/entities/{chain}/{ref}/related` | viewer | Entity Related |
+| GET | `/api/v1/classification/labels` | viewer | Labels |
+| POST | `/api/v1/classification/labels` | admin | Propose Label: Propose a concept. It is stored as a draft candidate and does not count as curated. |
+| GET | `/api/v1/classification/labels/{uid}` | viewer | Label Detail |
+| GET | `/api/v1/classification/labels/{uid}/entities` | viewer | Label Entities |
+| POST | `/api/v1/classification/labels/{uid}/review` | admin | Review Label: Human curation of a concept: approve (counts as curated), reject, deprecate or merge. |
+| GET | `/api/v1/classification/labels/{uid}/versions` | viewer | Label Versions |
+| POST | `/api/v1/classification/refresh` | admin | Refresh Route: Recompute classification and unknown discovery from stored data (local database only). |
+| GET | `/api/v1/classification/search` | viewer | Search |
+| GET | `/api/v1/classification/stats` | viewer | Stats |
+| GET | `/api/v1/classification/taxonomy` | viewer | Taxonomy |
+| GET | `/api/v1/classification/unknown` | viewer | Unknown |
+
+<details><summary><code>GET /api/v1/classification/candidates</code></summary>
+
+Parameters: `status` (query): `proposed` | `under_review` | `approved` | `merged` | `rejected` | `needs_evidence` or null; `chain` (query): null or string (len<=32); `limit` (query): integer (>=1, <=500); `offset` (query): integer (>=0)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/candidates/{candidate_id}</code></summary>
+
+Parameters: `candidate_id` (path, required): integer (>=1)
+
+</details>
+
+<details><summary><code>POST /api/v1/classification/candidates/{candidate_id}/review</code></summary>
+
+Parameters: `candidate_id` (path, required): integer (>=1)
+
+Body (`*` required): `decision` *: `approve` | `merge` | `reject` | `needs_evidence`; `note` *: string (len>=1, len<=500); `evidence`: list of object; `merge_into`: null or string; `reviewer`: null or string (len<=80)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/entities/{chain}/{ref}</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `ref` (path, required): string (len>=1, len<=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/entities/{chain}/{ref}/evidence</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `ref` (path, required): string (len>=1, len<=200); `label` (query): null or string (len<=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/entities/{chain}/{ref}/history</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `ref` (path, required): string (len>=1, len<=200); `label` (query): null or string (len<=200); `recorded_as_of` (query): null or string (len<=40); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/entities/{chain}/{ref}/related</code></summary>
+
+Parameters: `chain` (path, required): string (len>=1, len<=32); `ref` (path, required): string (len>=1, len<=200); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/labels</code></summary>
+
+Parameters: `q` (query): null or string (len<=200); `domain` (query): null or string (len<=32); `lifecycle` (query): null or string (len<=20); `origin` (query): null or string (len<=20); `chain` (query): null or string (len<=32); `limit` (query): integer (>=1, <=500); `offset` (query): integer (>=0)
+
+</details>
+
+<details><summary><code>POST /api/v1/classification/labels</code></summary>
+
+Body (`*` required): `domain` *: string (len>=1, len<=32); `slug` *: string (len>=1, len<=100); `name` *: string (len>=1, len<=160); `description` *: string (len>=10, len<=2000); `subject_kinds`: list of string; `chains`: list of string or null; `parent`: null or string
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/labels/{uid}</code></summary>
+
+Parameters: `uid` (path, required): string (len>=1, len<=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/labels/{uid}/entities</code></summary>
+
+Parameters: `uid` (path, required): string (len>=1, len<=200); `chain` (query): null or string (len<=32); `min_confidence` (query): null or number (>=0, <=1); `evidence_class` (query): `onchain_observed` | `bip_derived` | `statistical` | `ml_prediction` | `external_claim` | `human_reviewed` or null; `as_of` (query): null or string (len<=40); `param_ref` (query): null or string (len<=240); `include_negative` (query): boolean; `limit` (query): integer (>=1, <=500); `offset` (query): integer (>=0)
+
+</details>
+
+<details><summary><code>POST /api/v1/classification/labels/{uid}/review</code></summary>
+
+Parameters: `uid` (path, required): string (len>=1, len<=200)
+
+Body (`*` required): `decision` *: `approve` | `reject` | `deprecate` | `merge`; `note` *: string (len>=1, len<=500); `merge_into`: null or string
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/labels/{uid}/versions</code></summary>
+
+Parameters: `uid` (path, required): string (len>=1, len<=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/search</code></summary>
+
+Parameters: `labels` (query): null or string (len<=1000); `mode` (query): `all` | `any`; `behaviour` (query): null or string (len<=300); `chain` (query): null or string (len<=32); `min_confidence` (query): null or number (>=0, <=1); `subject_kind` (query): null or string (len<=16); `evidence_class` (query): null or string (len<=20); `limit` (query): integer (>=1, <=500); `offset` (query): integer (>=0)
+
+</details>
+
+<details><summary><code>GET /api/v1/classification/unknown</code></summary>
+
+Parameters: `chain` (query): null or string (len<=32); `reason` (query): `no_rule_matched` | `low_confidence_all` | `ood_novelty` | `new_signature` | `contradiction` or null; `status` (query): `open` | `resolved` or null; `min_novelty` (query): null or number (>=0, <=1); `cluster_id` (query): integer (>=1) or null; `limit` (query): integer (>=1, <=500); `offset` (query): integer (>=0)
+
+</details>
+
 ### clusters
 
 | Method | Path | Role | Summary |
@@ -193,7 +310,7 @@ Body (`*` required): `target_type` *: `classification_label` | `pattern_match`; 
 
 <details><summary><code>GET /api/v1/curation/queue</code></summary>
 
-Parameters: `limit` (query): integer (>=1, <=200); `chain` (query): `ethereum` | `solana` or null
+Parameters: `limit` (query): integer (>=1, <=200); `chain` (query): null or string
 
 </details>
 
@@ -478,6 +595,18 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `tx_id` (path, r
 
 </details>
 
+### graph
+
+| Method | Path | Role | Summary |
+|---|---|---|---|
+| GET | `/api/v1/graph/connections` | viewer | Connections: Ego-graph around ``address``/``entity_id``/``q`` (1 or 2 hops), or a watched-network |
+
+<details><summary><code>GET /api/v1/graph/connections</code></summary>
+
+Parameters: `chain` (query): string; `address` (query): null or string (len>=3, len<=100); `entity_id` (query): integer (>=1) or null; `q` (query): null or string (len>=1, len<=100); `depth` (query): integer (>=1, <=2); `edge_types` (query): null or string (len<=120); `min_weight` (query): number (>=0, <=1000000); `limit` (query): integer (>=2, <=120); `max_edges` (query): integer (>=1, <=250)
+
+</details>
+
 ### ingestion
 
 | Method | Path | Role | Summary |
@@ -550,6 +679,9 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 
 | Method | Path | Role | Summary |
 |---|---|---|---|
+| GET | `/api/v1/intel/burns` | viewer | Intel Burns: Observed token burns per token; LP token burns listed separately. |
+| GET | `/api/v1/intel/ecosystems/upcoming` | viewer | Intel Upcoming Ecosystems: Search upcoming ecosystems: outside claims and on-chain early signs, kept apart. |
+| GET | `/api/v1/intel/events` | viewer | Intel Events: Events in separate lanes: on-chain scheduled, announced claims, recent chain events. |
 | POST | `/api/v1/intel/forensics/clusters` | viewer | Forensics Clusters: Trace funding clusters, peel chains, and optional wash-trading loops. |
 | POST | `/api/v1/intel/forensics/rug-risk` | viewer | Forensics Rug Risk: Compute an explainable 0-100 rug-pull / liquidity-drain risk assessment. |
 | GET | `/api/v1/intel/high-volume-traces` | viewer | List High Volume Traces: Return persisted high-volume wallet classifications, source traces, and clusters. |
@@ -558,14 +690,41 @@ Parameters: `chain` (path, required): string (len>=1, len<=32); `address` (path,
 | POST | `/api/v1/intel/investor/theses` | analyst | Create Thesis: Create a new persisted investment thesis. |
 | PATCH | `/api/v1/intel/investor/theses/{thesis_id}` | analyst | Update Thesis: Update or close an existing investment thesis. |
 | POST | `/api/v1/intel/investor/tokenomics` | viewer | Investor Tokenomics: Analyze circulating float, FDV/MCap, 12m dilution overhang, TVL/FDV, and revenue yield. |
+| GET | `/api/v1/intel/leaderboard/pnl` | viewer | Intel Pnl Leaderboard: Wallet PnL leaderboard from cached snapshots; refresh=true recomputes them first. |
+| GET | `/api/v1/intel/market/overview` | viewer | Intel Market Overview: Fear (outside reading), trends, explained market-shift flags and market history. |
+| GET | `/api/v1/intel/memecoins` | viewer | Intel Memecoins: List tracked new/trending Solana and Ethereum memecoins (risk + momentum scored). |
+| POST | `/api/v1/intel/memecoins/refresh` | admin | Intel Memecoins Refresh: Refresh memecoins from free DexScreener/GeckoTerminal feeds and apply bounded pruning. |
+| GET | `/api/v1/intel/memecoins/{chain}/{token_address}/history` | viewer | Intel Memecoin History: Saved market-feed readings for one memecoin, one row per refresh. |
 | POST | `/api/v1/intel/trace-source` | admin | Trace Source Wallet: Classify a high-volume wallet (bot vs exchange) and trace backward to its source wallet. |
 | POST | `/api/v1/intel/trader/flow` | viewer | Trader Flow: Analyze smart-money accumulation vs distribution, whale divergence, and DEX slippage. |
 | POST | `/api/v1/intel/trader/position-size` | viewer | Trader Position Size: Calculate fractional-Kelly position sizing capped by risk % and DEX liquidity. |
 | GET | `/api/v1/intel/trader/setups` | viewer | List Setups: List persisted trade setups along with R-multiple expectancy metrics. |
 | POST | `/api/v1/intel/trader/setups` | analyst | Create Setup: Log a new trade setup. |
 | PATCH | `/api/v1/intel/trader/setups/{setup_id}` | analyst | Update Setup: Update a trade setup or record its realized R-multiple. |
+| GET | `/api/v1/intel/wallets/activity` | viewer | Intel Wallet Activity List: Tracked wallets with use count and time since last use. |
 | GET | `/api/v1/intel/wallets/worthy` | viewer | Intel Worthy Wallets: Rank worthy smart-money wallets after excluding CEX/DEX/MEV/wash/contract/rug noise. |
 | POST | `/api/v1/intel/wallets/worthy/qualify` | admin | Intel Qualify Worthy Wallets: Qualify and score a custom batch of candidate wallets with noise & forensic filtering. |
+| GET | `/api/v1/intel/wallets/{chain}/{address}/activity-summary` | viewer | Intel Wallet Activity Summary: Use count, first/last use from block times, time since last use, one-time or repeat. |
+| GET | `/api/v1/intel/wallets/{chain}/{address}/pnl` | viewer | Intel Wallet Pnl: FIFO profit & loss for one tracked wallet from stored transfers and real fetched prices. |
+| GET | `/api/v1/intel/whales` | viewer | Intel Whales: Whale positions from PnL holdings; refresh=true saves a new snapshot first. |
+
+<details><summary><code>GET /api/v1/intel/burns</code></summary>
+
+Parameters: `chain` (query): null or string; `token` (query): null or string (len<=128); `kind` (query): `all` | `supply` | `lp`; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/ecosystems/upcoming</code></summary>
+
+Parameters: `q` (query): null or string (len<=100); `chain` (query): null or string; `days` (query): integer (>=1, <=365); `min_deployments` (query): integer (>=1, <=1000); `limit` (query): integer (>=1, <=200)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/events</code></summary>
+
+Parameters: `chain` (query): null or string; `lane` (query): `onchain_scheduled` | `announced_claims` | `recent_chain_events` or null; `event_kind` (query): null or string (len<=40); `from` (query): null or string (len<=40); `to` (query): null or string (len<=40); `limit` (query): integer (>=1, <=500)
+
+</details>
 
 <details><summary><code>POST /api/v1/intel/forensics/clusters</code></summary>
 
@@ -617,6 +776,30 @@ Body (`*` required): `symbol` *: string (len>=1, len<=32); `circulating_supply` 
 
 </details>
 
+<details><summary><code>GET /api/v1/intel/leaderboard/pnl</code></summary>
+
+Parameters: `chain` (query): null or string; `min_trades` (query): integer (>=1, <=100000); `limit` (query): integer (>=1, <=200); `order` (query): `top` | `worst`; `refresh` (query): boolean; `include_one_time` (query): boolean
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/market/overview</code></summary>
+
+Parameters: `record` (query): boolean
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/memecoins</code></summary>
+
+Parameters: `chain` (query): null or string; `min_liquidity_usd` (query): number (>=0.0); `sort_by` (query): `momentum_score` | `risk_score` | `liquidity_usd` | `volume_24h_usd` | `price_change_1h` | `price_change_24h` | `pair_created_at` | `first_seen_at` | `early_buyers_tracked`; `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/memecoins/{chain}/{token_address}/history</code></summary>
+
+Parameters: `chain` (path, required): string; `token_address` (path, required): string (len>=1, len<=128); `limit` (query): integer (>=1, <=1000)
+
+</details>
+
 <details><summary><code>POST /api/v1/intel/trace-source</code></summary>
 
 Body (`*` required): `chain`: string (len>=1, len<=32); `address` *: string (len>=1, len<=100); `max_hops`: integer (>=1.0, <=6.0); `persist`: boolean; `use_external`: boolean
@@ -655,6 +838,12 @@ Body (`*` required): `status`: `PLANNED` | `ACTIVE` | `CLOSED_WIN` | `CLOSED_LOS
 
 </details>
 
+<details><summary><code>GET /api/v1/intel/wallets/activity</code></summary>
+
+Parameters: `chain` (query): null or string; `min_uses` (query): integer (>=1, <=1000000) or null; `include_one_time` (query): boolean; `max_days_since_last_use` (query): null or number (>=0.0); `limit` (query): integer (>=1, <=500); `offset` (query): integer (>=0)
+
+</details>
+
 <details><summary><code>GET /api/v1/intel/wallets/worthy</code></summary>
 
 Parameters: `chain` (query): null or string (len<=32); `min_score` (query): number (>=0.0, <=100.0); `limit` (query): integer (>=1, <=200); `include_free_feeds` (query): boolean; `include_excluded` (query): boolean
@@ -664,6 +853,24 @@ Parameters: `chain` (query): null or string (len<=32); `min_score` (query): numb
 <details><summary><code>POST /api/v1/intel/wallets/worthy/qualify</code></summary>
 
 Body (`*` required): `candidates`: list of WalletCandidateItem; `funding_transfers`: list of TransferIn; `min_score`: number (>=0.0, <=100.0)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/wallets/{chain}/{address}/activity-summary</code></summary>
+
+Parameters: `chain` (path, required): string; `address` (path, required): string (len>=1, len<=128)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/wallets/{chain}/{address}/pnl</code></summary>
+
+Parameters: `chain` (path, required): string; `address` (path, required): string (len>=1, len<=128)
+
+</details>
+
+<details><summary><code>GET /api/v1/intel/whales</code></summary>
+
+Parameters: `chain` (query): null or string; `token` (query): null or string (len<=128); `min_value_usd` (query): number (>=0.0); `limit` (query): integer (>=1, <=200); `refresh` (query): boolean
 
 </details>
 
@@ -1119,7 +1326,7 @@ Parameters: `limit` (query): integer (>=1, <=100)
 
 <details><summary><code>POST /api/v1/ml/training-runs</code></summary>
 
-Body (`*` required): `chain` *: `ethereum` | `solana`; `source`: `stored_labels` | `synthetic`; `seed`: integer (>=0.0, <=2147483648.0)
+Body (`*` required): `chain` *: string; `source`: `stored_labels` | `synthetic`; `seed`: integer (>=0.0, <=2147483648.0)
 
 </details>
 
@@ -1557,6 +1764,9 @@ Parameters: `feed` (query): null or string (len<=500); `limit` (query): integer 
 
 | Method | Path | Role | Summary |
 |---|---|---|---|
+| GET | `/api/v1/web-intel/claims` | viewer | List Web Intel Claims: Search external classification claims by address, candidate label, domain, or source. |
+| GET | `/api/v1/web-intel/claims/address/{chain}/{address}` | viewer | Web Intel Claims For Address: External claims about an address, kept separate from BIP labels and on-chain data. |
+| GET | `/api/v1/web-intel/claims/summary` | viewer | Web Intel Claims Summary: Counts of external claims by taxonomy domain and candidate label. |
 | GET | `/api/v1/web-intel/correlate/{chain}/{address}` | viewer | Correlate Web Intel Address: Correlate an Ethereum or Solana address with unverified web intelligence mentions & BIP tables. |
 | POST | `/api/v1/web-intel/crawl/{source_key}` | admin | Trigger Web Intel Crawl: Trigger a bounded, robots.txt-compliant crawl run for a configured source. |
 | GET | `/api/v1/web-intel/documents` | viewer | Search Web Intel Documents: Search historical web intelligence documents (FTS5 full-text + filters). |
@@ -1566,13 +1776,26 @@ Parameters: `feed` (query): null or string (len<=500); `limit` (query): integer 
 | GET | `/api/v1/web-intel/runs/{run_id}/failures` | viewer | Get Web Intel Run Failures: Return structured per-URL failure logs and retry attempt counts for a crawl run. |
 | GET | `/api/v1/web-intel/sources` | viewer | List Web Intel Sources: List registered public web intelligence sources. |
 | POST | `/api/v1/web-intel/sources` | admin | Upsert Web Intel Source: Create or update a configurable web intelligence source. |
+| GET | `/api/v1/web-intel/sources/reliability` | viewer | Web Intel Source Reliability: Reliability priors used to weight external claims per source. |
 | PATCH | `/api/v1/web-intel/sources/{source_key}` | admin | Patch Web Intel Source: Update fields on an existing web intelligence source. |
 | GET | `/api/v1/web-intel/storage` | viewer | Web Intel Storage Summary: Read-only storage footprint summary: DB size, top tables, data-root dirs, retention policy. |
 | POST | `/api/v1/web-intel/storage/prune` | admin | Web Intel Storage Prune: Prune excess web-intel versions/runs and stale temp files (dry-run by default). |
 
+<details><summary><code>GET /api/v1/web-intel/claims</code></summary>
+
+Parameters: `chain` (query): null or string; `subject` (query): null or string; `candidate_label` (query): null or string; `taxonomy_domain` (query): null or string; `subject_kind` (query): `document` | `entity` or null; `review_status` (query): `proposed` | `accepted` | `rejected` | `superseded` or null; `source_key` (query): null or string; `min_confidence` (query): null or number (>=0.0, <=1.0); `limit` (query): integer (>=1, <=500)
+
+</details>
+
+<details><summary><code>GET /api/v1/web-intel/claims/address/{chain}/{address}</code></summary>
+
+Parameters: `chain` (path, required): string; `address` (path, required): string (len>=20, len<=100)
+
+</details>
+
 <details><summary><code>GET /api/v1/web-intel/correlate/{chain}/{address}</code></summary>
 
-Parameters: `chain` (path, required): `ethereum` | `solana`; `address` (path, required): string (len>=20, len<=100)
+Parameters: `chain` (path, required): string; `address` (path, required): string (len>=20, len<=100)
 
 </details>
 

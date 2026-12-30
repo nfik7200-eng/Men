@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from urllib.robotparser import RobotFileParser
@@ -56,6 +57,11 @@ _AUTH_WALL_MARKERS = (
 )
 
 
+def _is_feed_tracking_param(key: str, value: str) -> bool:
+    """Medium-style RSS attribution (``?source=rss----<id>---<n>``) is tracking, not identity."""
+    return key.lower() == "source" and value.lower().startswith("rss")
+
+
 _FEED_ITEM_FRAGMENT_RE = re.compile(r"item-[A-Za-z0-9._~%-]+\Z")
 
 
@@ -77,7 +83,7 @@ def canonicalize_url(raw_url: str) -> str:
     query_pairs = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=False)
-        if k.lower() not in _TRACKING_PARAMS
+        if k.lower() not in _TRACKING_PARAMS and not _is_feed_tracking_param(k, v)
     ]
     query_pairs.sort()
     query = urlencode(query_pairs)
@@ -179,15 +185,28 @@ class RobotsCache:
             req = Request(robots_url, headers={"User-Agent": self._user_agent})
             with urlopen(req, timeout=self._timeout_s) as resp:  # noqa: S310
                 status = getattr(resp, "status", 200)
-                if status in {401, 403}:
+                if status in {401, 403, 429}:
+                    # 401/403: access restricted. 429: the host is rate limiting us, so do not
+                    # assume permission; skip this origin for the rest of the crawl.
+                    parser.disallow_all = True
+                elif status >= 500:
+                    # RFC 9309: unreachable robots.txt (5xx) means assume complete disallow.
                     parser.disallow_all = True
                 elif status >= 400:
                     parser.allow_all = True
                 else:
                     raw = resp.read(256_000).decode("utf-8", errors="replace")
                     parser.parse(raw.splitlines())
+        except HTTPError as exc:
+            code = int(exc.code)
+            if code in {401, 403, 429} or code >= 500:
+                parser.disallow_all = True
+            else:
+                # Other 4xx (e.g. 404 no robots.txt): RFC 9309 "unavailable" -> allow.
+                parser.allow_all = True
         except Exception:
-            parser.allow_all = True
+            # Network failure fetching robots.txt: RFC 9309 "unreachable" -> assume disallow.
+            parser.disallow_all = True
         return parser
 
     def is_allowed(self, url: str) -> bool:
@@ -229,3 +248,47 @@ class DomainRateLimiter:
             self._last_request[host] = now + sleep_for
         if sleep_for > 0:
             time.sleep(min(sleep_for, 10.0))
+
+
+def resolve_feed_link(
+    link: str,
+    *,
+    allowed_domains: Sequence[str],
+    allow_patterns: Sequence[str],
+    deny_patterns: Sequence[str],
+) -> str | None:
+    """Return a crawlable URL for a feed item link, or None.
+
+    Feeds often link the ``www.`` host while the source is configured for the apex host (or
+    vice versa), and allow-patterns are frequently anchored to one of them, e.g.
+    ``^https://rekt.news/.*`` never matches ``https://www.rekt.news/...``. When the link as
+    given fails the source rules, the www/apex variant is tried, but only if that variant's
+    host is itself within ``allowed_domains``. Nothing outside the configured domains is
+    ever returned.
+    """
+    # Drop tracking parameters (e.g. Medium ``?source=rss-...``) before fetching: Medium's
+    # robots.txt disallows ``/*/*source=``, so the raw feed link would be refused.
+    link = canonicalize_url(link)
+    candidates = [link]
+    parts = urlsplit(link)
+    host = (parts.hostname or "").lower()
+    if host.startswith("www."):
+        alt_host = host[4:]
+    elif host:
+        alt_host = "www." + host
+    else:
+        alt_host = ""
+    if alt_host:
+        netloc = alt_host if parts.port is None else f"{alt_host}:{parts.port}"
+        candidates.append(
+            urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        )
+    for cand in candidates:
+        if url_matches_rules(
+            cand,
+            allowed_domains=allowed_domains,
+            allow_patterns=allow_patterns,
+            deny_patterns=deny_patterns,
+        ):
+            return cand
+    return None

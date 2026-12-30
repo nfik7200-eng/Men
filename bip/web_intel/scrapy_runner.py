@@ -13,7 +13,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urljoin
 
 import scrapy
@@ -21,7 +21,7 @@ from scrapy.crawler import CrawlerProcess
 from scrapy.exceptions import IgnoreRequest
 from scrapy.http import Request, Response
 
-from bip.web_intel.compliance import canonicalize_url, url_matches_rules
+from bip.web_intel.compliance import canonicalize_url, resolve_feed_link, url_matches_rules
 from bip.web_intel.extractors import feed_entry_synthetic_url, parse_feed, parse_sitemap
 
 
@@ -40,6 +40,14 @@ class BipWebIntelSpider(scrapy.Spider):
         self.max_response_bytes = int(config.get("max_response_bytes", 2_000_000))
         self._scheduled_pages = 0
         self._seen_canonical: set[str] = set()
+        selectors = config.get("selectors")
+        feed_mode = (
+            cast(dict[str, Any], selectors).get("feed_mode", "")
+            if isinstance(selectors, dict)
+            else ""
+        )
+        self._feed_content_only = str(feed_mode).lower() == "content"
+        self._synthetic_emitted = 0
 
     def _emit(self, record: dict[str, Any]) -> None:
         with self.out_path.open("a", encoding="utf-8") as fh:
@@ -167,6 +175,21 @@ class BipWebIntelSpider(scrapy.Spider):
         feed_items = parse_feed(body)
         for item in feed_items:
             link = item.get("url")
+            if self._feed_content_only:
+                # Publisher ships the article body inside the feed (e.g. Medium content:encoded)
+                # and blocks article pages for bots; store the feed-provided content instead of
+                # requesting pages that would be refused. Still bounded by request_budget.
+                if item.get("title") and self._synthetic_emitted < self.request_budget:
+                    self._synthetic_emitted += 1
+                    self._emit_feed_entry(response, item)
+                continue
+            if link:
+                link = resolve_feed_link(
+                    str(link),
+                    allowed_domains=list(self.allowed_domains),
+                    allow_patterns=self.allow_patterns,
+                    deny_patterns=self.deny_patterns,
+                )
             if link and self._can_schedule_page(link):
                 yield Request(
                     link,
@@ -174,6 +197,13 @@ class BipWebIntelSpider(scrapy.Spider):
                     errback=self.handle_error,
                     meta={"source_kind": "feed_item", "feed_meta": item, "depth": 0},
                 )
+            elif item.get("url"):
+                # The entry has its own link but it was not scheduled: either the request budget
+                # is exhausted or the link is outside this source's rules. Previously every such
+                # entry was stored as a synthetic summary document, which bypassed the budget
+                # (a 654-item feed stored ~650 summaries in one run).
+                if item.get("title") and link is None:
+                    self._emit_feed_entry(response, item)
             elif item.get("title"):
                 # Store feed entry directly when it has no crawlable link
                 synth_url = feed_entry_synthetic_url(response.url, item)
@@ -191,6 +221,26 @@ class BipWebIntelSpider(scrapy.Spider):
                         "feed_meta": item,
                     }
                 )
+
+    def _emit_feed_entry(self, response: Response, item: dict[str, Any]) -> None:
+        synth_url = feed_entry_synthetic_url(response.url, item)
+        self._emit(
+            {
+                "url": synth_url,
+                "canonical_url": canonicalize_url(synth_url),
+                "http_status": response.status,
+                "content_type": "application/xml+feed",
+                "headers": {},
+                "body": (
+                    f"<html><head><title>{item['title']}</title></head>"
+                    f"<body><p>{item.get('summary') or ''}</p></body></html>"
+                ),
+                "fetched_at": datetime.now(UTC).isoformat(),
+                "depth": 0,
+                "source_kind": "feed_entry",
+                "feed_meta": item,
+            }
+        )
 
     def parse_page(self, response: Response):
         ctype = response.headers.get(b"Content-Type", b"").decode("latin-1", errors="ignore")

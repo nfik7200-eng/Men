@@ -7,15 +7,24 @@ import hashlib
 import json
 import threading
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import Engine, and_, delete, desc, insert, select, text, update
 
 from bip.config.settings import Environment, Settings
+from bip.contracts.blockchain import is_evm_chain
 from bip.db import schema
 from bip.db.repository import Repository
 from bip.research.llm import LLMProvider
 from bip.web_intel.ai_enricher import enrich_document
+from bip.web_intel.claims import (
+    EXTRACTOR_VERSION,
+    claims_table_exists,
+    derive_claims,
+    ensure_claims_table,
+    source_reliability,
+    store_claims,
+)
 from bip.web_intel.compliance import (
     canonicalize_url,
     detect_access_restriction,
@@ -23,7 +32,13 @@ from bip.web_intel.compliance import (
 )
 from bip.web_intel.correlator import correlate_entity
 from bip.web_intel.crawler import execute_crawl
-from bip.web_intel.extractors import extract_crypto_entities, extract_html
+from bip.web_intel.extractors import (
+    extract_claim_subjects,
+    extract_crypto_entities,
+    extract_html,
+    extract_link_entities,
+    refine_solana_entity_types,
+)
 from bip.web_intel.registry import seed_default_sources, serialize_source_row
 from bip.web_intel.relevance import (
     assess_relevance,
@@ -452,6 +467,11 @@ class WebIntelService:
         watch_terms = self._load_watch_terms() if self._wi.require_relevance else ()
         notes: list[str] = []
         failure_logs: list[dict[str, Any]] = []
+        seen_canonical_in_run: set[str] = set()
+        pages_duplicate_in_run = 0
+        claims_inserted = 0
+        claims_superseded = 0
+        claims_backfilled_documents = 0
 
         try:
             exec_res = execute_crawl(
@@ -463,10 +483,34 @@ class WebIntelService:
             notes.extend(exec_res.notes)
             engine_used = exec_res.engine_used
 
+            feed_fallbacks = 0
             for item in exec_res.items:
                 raw_url = str(item.get("url") or "").strip()
                 if not raw_url:
                     continue
+                # A feed entry's article page failed (HTTP error, 5xx, robots refusal of the
+                # article URL...). If the feed itself supplied text for that entry, keep that
+                # text as a feed-entry document instead of losing the entry entirely.
+                # Entries already known (stored article or earlier fallback) are not duplicated.
+                if (
+                    item.get("source_kind") == "feed_item"
+                    and isinstance(item.get("feed_meta"), dict)
+                    and cast(dict[str, Any], item["feed_meta"]).get("title")
+                    and (
+                        item.get("access_override")
+                        or detect_access_restriction(
+                            item.get("http_status"),
+                            item.get("headers") or {},
+                            str(item.get("body") or ""),
+                        ).access_status
+                        != "ok"
+                    )
+                ):
+                    fallback = self._feed_fallback_item(item, source)
+                    if fallback is not None:
+                        item = fallback
+                        raw_url = str(item["url"])
+                        feed_fallbacks += 1
                 canon = canonicalize_url(str(item.get("canonical_url") or raw_url))
                 http_status = item.get("http_status")
                 ctype = item.get("content_type")
@@ -500,10 +544,18 @@ class WebIntelService:
                     # failure_logs_json); never persisted as empty placeholder documents.
                     continue
 
+                if canon in seen_canonical_in_run:
+                    # Two fetched URLs (e.g. redirects or feed/link variants) resolved to the same
+                    # canonical document in one run. Previously the second INSERT raised
+                    # UNIQUE constraint failed: web_intel_documents.canonical_url.
+                    pages_duplicate_in_run += 1
+                    continue
+                seen_canonical_in_run.add(canon)
+
                 pages_fetched += 1
                 extracted = extract_html(body, raw_url, selectors=source.get("selectors") or {})
                 feed_meta = item.get("feed_meta") or {}
-                title = extracted.title or feed_meta.get("title")
+                title: str | None = extracted.title or cast(dict[str, Any], feed_meta).get("title")
                 description = extracted.description or feed_meta.get("summary")
                 author = extracted.author or feed_meta.get("author")
                 published_at = extracted.published_at or feed_meta.get("published_at")
@@ -566,6 +618,24 @@ class WebIntelService:
                                 last_fetched_at=now,
                             )
                         )
+                        if self._claims_need_backfill(conn, int(existing_doc.id), content_hash):
+                            res = self._derive_and_store_claims(
+                                conn,
+                                doc_id=int(existing_doc.id),
+                                source=source,
+                                source_url=raw_url,
+                                content_hash=content_hash,
+                                fetched_at=now,
+                                title=existing_doc.title,
+                                text_content=existing_doc.text_content,
+                                entities=None,
+                                links=json.loads(existing_doc.links_json or "[]"),
+                                tables=json.loads(existing_doc.tables_json or "[]"),
+                            )
+                            claims_inserted += res["inserted"]
+                            claims_backfilled_documents += 1
+                        else:
+                            self._touch_claims(conn, int(existing_doc.id), now)
                         continue
 
                     # New document or content changed
@@ -720,6 +790,44 @@ class WebIntelService:
                                 )
                             )
 
+                    # Entities no longer present in the changed content are removed so the
+                    # document's entity list reflects the current version.
+                    if existing_doc is not None:
+                        current = {(e.entity_type, e.normalized_value) for e in entities}
+                        stale_ids = [
+                            int(r.id)
+                            for r in conn.execute(
+                                select(
+                                    schema.web_intel_entities.c.id,
+                                    schema.web_intel_entities.c.entity_type,
+                                    schema.web_intel_entities.c.normalized_value,
+                                ).where(schema.web_intel_entities.c.document_id == doc_id)
+                            ).all()
+                            if (r.entity_type, r.normalized_value) not in current
+                        ]
+                        if stale_ids:
+                            conn.execute(
+                                delete(schema.web_intel_entities).where(
+                                    schema.web_intel_entities.c.id.in_(stale_ids)
+                                )
+                            )
+
+                    res = self._derive_and_store_claims(
+                        conn,
+                        doc_id=doc_id,
+                        source=source,
+                        source_url=raw_url,
+                        content_hash=content_hash,
+                        fetched_at=now,
+                        title=title,
+                        text_content=text_content,
+                        entities=entities,
+                        links=list(extracted.links),
+                        tables=extracted.tables,
+                    )
+                    claims_inserted += res["inserted"]
+                    claims_superseded += res["superseded"]
+
             final_status = "completed"
             if pages_fetched == 0 and pages_blocked > 0:
                 final_status = "blocked"
@@ -734,6 +842,16 @@ class WebIntelService:
             )
             if pages_skipped_irrelevant:
                 notes.append(f"relevance_skipped:{pages_skipped_irrelevant}")
+            if pages_duplicate_in_run:
+                notes.append(f"duplicate_canonical_in_run:{pages_duplicate_in_run}")
+            if feed_fallbacks:
+                notes.append(f"feed_content_fallback:{feed_fallbacks}")
+            if claims_inserted or claims_superseded or claims_backfilled_documents:
+                notes.append(
+                    f"external_claims_inserted:{claims_inserted}"
+                    f"|superseded:{claims_superseded}"
+                    f"|backfilled_docs:{claims_backfilled_documents}"
+                )
             with self._engine.begin() as conn:
                 conn.execute(
                     update(schema.web_intel_crawl_runs)
@@ -769,6 +887,9 @@ class WebIntelService:
                 "entities_extracted": entities_extracted,
                 "notes": notes,
                 "pages_skipped_irrelevant": pages_skipped_irrelevant,
+                "pages_duplicate_in_run": pages_duplicate_in_run,
+                "external_claims_inserted": claims_inserted,
+                "external_claims_superseded": claims_superseded,
                 "failure_count": len(failure_logs),
                 "failure_logs": stored_failure_logs,
                 "failure_logs_truncated": len(failure_logs) > len(stored_failure_logs),
@@ -788,6 +909,321 @@ class WebIntelService:
                     )
                 )
             raise
+
+    # ------------------------------------------------------------- external claims
+
+    def _claims_need_backfill(self, conn: Any, doc_id: int, content_hash: str) -> bool:
+        """True when an unchanged document has no claims for its current content/extractor."""
+        if not claims_table_exists(conn):
+            return True
+        row = conn.execute(
+            text(
+                "SELECT 1 FROM web_intel_claims WHERE document_id=:d AND content_hash=:h "
+                "AND extractor_version=:v LIMIT 1"
+            ),
+            {"d": doc_id, "h": content_hash, "v": EXTRACTOR_VERSION},
+        ).first()
+        return row is None
+
+    def _touch_claims(self, conn: Any, doc_id: int, now: datetime) -> None:
+        if claims_table_exists(conn):
+            conn.execute(
+                text(
+                    "UPDATE web_intel_claims SET last_seen_at=:n WHERE document_id=:d "
+                    "AND review_status != 'superseded'"
+                ),
+                {"n": now.isoformat(), "d": doc_id},
+            )
+
+    def _derive_and_store_claims(
+        self,
+        conn: Any,
+        *,
+        doc_id: int,
+        source: dict[str, Any],
+        source_url: str,
+        content_hash: str,
+        fetched_at: datetime,
+        title: str | None,
+        text_content: str,
+        entities: list[Any] | None,
+        links: list[dict[str, str]],
+        tables: list[dict[str, Any]],
+    ) -> dict[str, int]:
+        """Derive external classification claims for a stored document and persist them.
+
+        Claims are always external_claim/claimed/unverified/proposed. Correlation only records
+        whether BIP already knows the address; it never changes a claim's verification.
+        """
+        if entities is None:
+            entities = extract_crypto_entities(text_content, tables)
+        stored_keys = {(e.entity_type, e.normalized_value) for e in entities}
+        subjects: list[Any] = list(entities)
+        for extra in extract_link_entities(links):
+            key = (extra.entity_type, extra.normalized_value)
+            if key not in stored_keys:
+                subjects.append(extra)
+                stored_keys.add(key)
+        subjects.extend(extract_claim_subjects(text_content, links=links))
+        subjects = refine_solana_entity_types(subjects)
+        ent_dicts = [
+            {
+                "entity_type": e.entity_type,
+                "chain": e.chain,
+                "value": e.value,
+                "normalized_value": e.normalized_value,
+                "context_snippet": e.context_snippet,
+            }
+            for e in subjects
+        ]
+        claims = derive_claims(
+            title=title,
+            text_value=text_content,
+            source_category=str(source.get("category") or "general"),
+            entities=ent_dicts,
+        )
+        extraction_conf = {
+            (e.entity_type, e.normalized_value): float(e.confidence) for e in subjects
+        }
+        correlations: dict[tuple[str, str], tuple[int | None, int | None, bool]] = {}
+        for e in subjects:
+            if e.entity_type in {"eth_address", "contract_address", "sol_address", "sol_program"}:
+                c = correlate_entity(
+                    conn,
+                    chain=e.chain,
+                    entity_type="sol_address" if e.entity_type == "sol_program" else e.entity_type,
+                    normalized_value=e.normalized_value,
+                )
+                correlations[(e.entity_type, e.normalized_value)] = (
+                    c.correlated_wallet_id,
+                    c.correlated_entity_id,
+                    c.on_watchlist,
+                )
+        return store_claims(
+            conn,
+            document_id=doc_id,
+            source=source,
+            source_url=source_url,
+            content_hash=content_hash,
+            fetched_at=fetched_at,
+            claims=claims,
+            extraction_conf=extraction_conf,
+            correlations=correlations,
+        )
+
+    def list_claims(
+        self,
+        *,
+        chain: str | None = None,
+        subject_value: str | None = None,
+        candidate_label: str | None = None,
+        taxonomy_domain: str | None = None,
+        subject_kind: str | None = None,
+        review_status: str | None = "proposed",
+        source_key: str | None = None,
+        min_confidence: float | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """List external classification claims with provenance. Never returns verified labels."""
+        with self._engine.begin() as conn:
+            ensure_claims_table(conn)
+        clauses = ["1=1"]
+        params: dict[str, Any] = {"lim": max(1, min(int(limit), 500))}
+        if chain:
+            clauses.append("c.chain = :chain")
+            params["chain"] = chain
+        if subject_value:
+            clauses.append("c.subject_value = :sv")
+            params["sv"] = (
+                subject_value.strip().lower()
+                if subject_value.strip().lower().startswith("0x")
+                else subject_value.strip()
+            )
+        if candidate_label:
+            clauses.append("c.candidate_label = :cl")
+            params["cl"] = candidate_label
+        if taxonomy_domain:
+            clauses.append("c.taxonomy_domain = :dom")
+            params["dom"] = taxonomy_domain
+        if subject_kind:
+            clauses.append("c.subject_kind = :sk")
+            params["sk"] = subject_kind
+        if review_status:
+            clauses.append("c.review_status = :rs")
+            params["rs"] = review_status
+        if source_key:
+            clauses.append("s.source_key = :src")
+            params["src"] = source_key
+        if min_confidence is not None:
+            clauses.append("c.confidence >= :mc")
+            params["mc"] = float(min_confidence)
+        sql = (
+            "SELECT c.*, s.source_key, d.title FROM web_intel_claims c "  # noqa: S608
+            "JOIN web_intel_sources s ON s.id = c.source_id "
+            "JOIN web_intel_documents d ON d.id = c.document_id WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY c.confidence DESC, c.last_seen_at DESC LIMIT :lim"
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(text(sql), params).mappings().all()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            item["on_watchlist"] = bool(item.get("on_watchlist"))
+            item["evidence_class"] = "external_claim"
+            item["display_as"] = "external claim (unverified, not an established classification)"
+            out.append(item)
+        return out
+
+    def claims_for_address(self, chain: str, address: str) -> dict[str, Any]:
+        """External claims about one address, grouped by candidate label, kept separate from
+        BIP's own labels and on-chain observations."""
+        norm = address.strip().lower() if is_evm_chain(chain) else address.strip()
+        claims = self.list_claims(chain=chain, subject_value=norm, review_status=None, limit=500)
+        grouped: dict[str, dict[str, Any]] = {}
+        for c in claims:
+            if c["review_status"] == "superseded":
+                continue
+            g = grouped.setdefault(
+                c["candidate_label"],
+                {
+                    "candidate_label": c["candidate_label"],
+                    "taxonomy_domain": c["taxonomy_domain"],
+                    "sources": set(),
+                    "max_confidence": 0.0,
+                    "claim_count": 0,
+                },
+            )
+            g["sources"].add(c["source_key"])
+            g["max_confidence"] = max(g["max_confidence"], float(c["confidence"]))
+            g["claim_count"] += 1
+        with self._engine.connect() as conn:
+            corr = correlate_entity(
+                conn,
+                chain=chain,
+                entity_type="eth_address" if is_evm_chain(chain) else "sol_address",
+                normalized_value=norm,
+            )
+            bip_labels = [
+                {"label": r.label, "status": r.status}
+                for r in conn.execute(
+                    select(schema.wallet_labels.c.label, schema.wallet_labels.c.status).where(
+                        schema.wallet_labels.c.chain == chain,
+                        schema.wallet_labels.c.address == norm,
+                    )
+                ).all()
+            ]
+        return {
+            "chain": chain,
+            "address": address,
+            "normalized_address": norm,
+            "separation_policy": (
+                "external_claims are web-sourced claims and are never merged into BIP labels or "
+                "on-chain observations automatically."
+            ),
+            "external_claims": [
+                {**g, "sources": sorted(g["sources"]), "evidence_class": "external_claim"}
+                for g in sorted(grouped.values(), key=lambda g: -g["max_confidence"])
+            ],
+            "bip_labels_separate": bip_labels,
+            "bip_correlation": {
+                "correlated_wallet_id": corr.correlated_wallet_id,
+                "correlated_entity_id": corr.correlated_entity_id,
+                "on_watchlist": corr.on_watchlist,
+            },
+            "claims": claims,
+        }
+
+    def claims_summary(self) -> dict[str, Any]:
+        with self._engine.begin() as conn:
+            ensure_claims_table(conn)
+            by_domain = conn.execute(
+                text(
+                    "SELECT taxonomy_domain, review_status, COUNT(*) AS n FROM web_intel_claims "
+                    "GROUP BY taxonomy_domain, review_status ORDER BY taxonomy_domain"
+                )
+            ).all()
+            by_label = conn.execute(
+                text(
+                    "SELECT candidate_label, COUNT(*) AS n, "
+                    "COUNT(DISTINCT subject_value) AS subjects "
+                    "FROM web_intel_claims WHERE review_status='proposed' "
+                    "GROUP BY candidate_label ORDER BY n DESC LIMIT 50"
+                )
+            ).all()
+        return {
+            "evidence_class": "external_claim",
+            "by_domain": [
+                {
+                    "taxonomy_domain": r.taxonomy_domain,
+                    "review_status": r.review_status,
+                    "count": r.n,
+                }
+                for r in by_domain
+            ],
+            "by_candidate_label": [
+                {
+                    "candidate_label": r.candidate_label,
+                    "count": r.n,
+                    "distinct_subjects": r.subjects,
+                }
+                for r in by_label
+            ],
+        }
+
+    def source_reliability_overview(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for s in self.list_sources():
+            out.append(
+                {
+                    "source_key": s["source_key"],
+                    "category": s["category"],
+                    "enabled": s["enabled"],
+                    "reliability_prior": source_reliability(s),
+                }
+            )
+        return out
+
+    def _feed_fallback_item(
+        self, item: dict[str, Any], source: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Build a feed-entry document item from a failed feed article fetch, unless the
+        article (or an earlier fallback for it) is already stored."""
+        from html import escape
+
+        from bip.web_intel.extractors import feed_entry_synthetic_url
+
+        meta = dict(item.get("feed_meta") or {})
+        summary = str(meta.get("summary") or "")
+        if not summary.strip():
+            return None
+        article_canon = canonicalize_url(str(item.get("canonical_url") or item.get("url")))
+        feeds = list(source.get("feed_urls") or [])
+        feed_url = str(feeds[0]) if feeds else str(source.get("base_url") or "")
+        synth = feed_entry_synthetic_url(feed_url, meta)
+        synth_canon = canonicalize_url(synth)
+        d = schema.web_intel_documents
+        with self._engine.connect() as conn:
+            exists = conn.execute(
+                select(d.c.id).where(d.c.canonical_url.in_([article_canon, synth_canon]))
+            ).first()
+        if exists is not None:
+            return None
+        return {
+            "url": synth,
+            "canonical_url": synth_canon,
+            "http_status": 200,
+            "content_type": "application/xml+feed",
+            "headers": {},
+            "body": (
+                f"<html><head><title>{escape(str(meta.get('title') or ''))}</title></head>"
+                f"<body>{summary}</body></html>"
+            ),
+            "fetched_at": item.get("fetched_at"),
+            "depth": 0,
+            "source_kind": "feed_entry",
+            "feed_meta": meta,
+        }
 
     # ------------------------------------------------------------- query & search
 
@@ -1061,7 +1497,7 @@ class WebIntelService:
         ]
 
     def correlate_address(self, chain: str, address: str) -> dict[str, Any]:
-        norm = address.strip().lower() if chain == "ethereum" else address.strip()
+        norm = address.strip().lower() if is_evm_chain(chain) else address.strip()
         e = schema.web_intel_entities
         d = schema.web_intel_documents
         s = schema.web_intel_sources
@@ -1069,7 +1505,7 @@ class WebIntelService:
             corr = correlate_entity(
                 conn,
                 chain=chain,
-                entity_type="eth_address" if chain == "ethereum" else "sol_address",
+                entity_type="eth_address" if is_evm_chain(chain) else "sol_address",
                 normalized_value=norm,
             )
             mentions = conn.execute(
@@ -1123,6 +1559,11 @@ class WebIntelService:
         """Scheduled background job entry point: crawl enabled sources whose schedule is due."""
         now = datetime.now(UTC)
         sources = self.list_sources(enabled_only=True)
+        # Oldest (or never) crawled first, so that with more sources than
+        # max_sources no source is starved by alphabetical ordering.
+        sources.sort(
+            key=lambda s: (s.get("last_crawled_at") is not None, s.get("last_crawled_at") or "")
+        )
         ran: list[dict[str, Any]] = []
         for src in sources:
             if len(ran) >= max_sources:

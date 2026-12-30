@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import Connection, select
 
+from bip.contracts.blockchain import KNOWN_CHAINS, is_evm_chain
 from bip.db import schema
 
 
@@ -31,11 +32,11 @@ def correlate_entity(
     """Look up an extracted address/contract in BIP's wallets, entities, watchlist, and labels."""
     if entity_type not in {"eth_address", "contract_address", "sol_address"}:
         return CorrelationMatch()
-    if chain not in {"ethereum", "solana"}:
+    if chain not in KNOWN_CHAINS:
         return CorrelationMatch()
 
     addr_candidates = [normalized_value]
-    if chain == "ethereum":
+    if is_evm_chain(chain):
         addr_candidates = list({normalized_value, normalized_value.lower()})
 
     wallet_row = conn.execute(

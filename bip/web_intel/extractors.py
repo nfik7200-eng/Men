@@ -476,8 +476,7 @@ def extract_crypto_entities(
             )
 
     for proto_name, proto_chain in KNOWN_PROTOCOLS:
-        pat = re.compile(rf"\b{re.escape(proto_name)}\b", re.IGNORECASE)
-        m = pat.search(combined)
+        m = _protocol_match(proto_name, combined)
         if m:
             _add(
                 ExtractedEntity(
@@ -493,3 +492,222 @@ def extract_crypto_entities(
             )
 
     return results
+
+
+# ------------------------------------------------------------------ extended extraction
+#
+# The additions below are used for classification-claim derivation. Entity types that the
+# existing ``web_intel_entities`` CHECK constraint does not allow (token symbols, ENS names,
+# Solana programs) are only ever written to the additive ``web_intel_claims`` table.
+
+_EXPLORER_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(
+            r"https?://(?:www\.)?(?:etherscan\.io|optimistic\.etherscan\.io|basescan\.org|"
+            r"arbiscan\.io)/(address|token)/(0x[a-fA-F0-9]{40})",
+            re.IGNORECASE,
+        ),
+        "ethereum",
+        "evm",
+    ),
+    (
+        re.compile(
+            r"https?://(?:www\.)?(?:etherscan\.io|optimistic\.etherscan\.io|basescan\.org|"
+            r"arbiscan\.io)/tx/(0x[a-fA-F0-9]{64})",
+            re.IGNORECASE,
+        ),
+        "ethereum",
+        "evm_tx",
+    ),
+    (
+        re.compile(
+            r"https?://(?:www\.)?(?:solscan\.io|explorer\.solana\.com|solana\.fm)/"
+            r"(account|address|token)/(?:account/)?([1-9A-HJ-NP-Za-km-z]{32,44})"
+        ),
+        "solana",
+        "sol",
+    ),
+    (
+        re.compile(
+            r"https?://(?:www\.)?(?:solscan\.io|explorer\.solana\.com|solana\.fm)/tx/"
+            r"([1-9A-HJ-NP-Za-km-z]{85,90})"
+        ),
+        "solana",
+        "sol_tx",
+    ),
+)
+
+_CASHTAG_RE = re.compile(r"(?<![\w$])\$([A-Z][A-Z0-9]{1,9})\b")
+_ENS_RE = re.compile(r"\b([a-z0-9][a-z0-9-]{2,62}\.eth)\b")
+
+# Protocol names that are also ordinary English words or chain names: only count them when
+# written with the canonical capitalisation AND not in an excluded phrase.
+_AMBIGUOUS_PROTOCOLS = frozenset({"Curve", "Compound", "Drift", "Orca"})
+_CHAIN_NAMES = frozenset({"Solana", "Ethereum", "Arbitrum", "Optimism"})
+_PROTOCOL_EXCLUSIONS: dict[str, tuple[str, ...]] = {
+    "Curve": (
+        "elliptic curve",
+        "bonding curve",
+        "curve fitting",
+        "learning curve",
+        "yield curve",
+        "secp256",
+        "curve support",
+        "curve25519",
+    ),
+}
+# Protocol names that are also personal names / handles seen in author lists.
+_PERSON_NAME_PROTOCOLS = frozenset({"Orca"})
+_EMAIL_OR_DOMAIN_AFTER = re.compile(r"\.(?:org|com|io|net|xyz|fi|finance|app)\b", re.IGNORECASE)
+
+_SOL_PROGRAM_CONTEXT = ("program", "program id", "programid")
+
+
+def _protocol_match(proto_name: str, combined: str) -> re.Match[str] | None:
+    """Find a protocol mention, with precision guards for ambiguous / chain names."""
+    flags = 0 if proto_name in _AMBIGUOUS_PROTOCOLS else re.IGNORECASE
+    pat = re.compile(rf"\b{re.escape(proto_name)}\b", flags)
+    exclusions = _PROTOCOL_EXCLUSIONS.get(proto_name, ())
+    for m in pat.finditer(combined):
+        before = combined[max(0, m.start() - 1) : m.start()]
+        after = combined[m.end() : m.end() + 12]
+        # e-mail addresses / domains ("0age@uniswap.org") and handles ("(@uniswap)") are not
+        # protocol mentions.
+        if before in {"@", "/"} or _EMAIL_OR_DOMAIN_AFTER.match(after):
+            continue
+        if proto_name in _PERSON_NAME_PROTOCOLS and re.match(r"\s*\(\s*@", after):
+            continue
+        if exclusions:
+            around = combined[max(0, m.start() - 20) : m.end() + 15].lower()
+            if any(x in around for x in exclusions):
+                continue
+        return m
+    return None
+
+
+def extract_link_entities(links: list[dict[str, str]] | None) -> list[ExtractedEntity]:
+    """Extract addresses / tx hashes that only appear inside block-explorer hyperlinks."""
+    out: list[ExtractedEntity] = []
+    seen: set[tuple[str, str]] = set()
+    for link in links or []:
+        url = str(link.get("url") or "")
+        for pat, chain, kind in _EXPLORER_PATTERNS:
+            m = pat.search(url)
+            if not m:
+                continue
+            if kind == "evm":
+                value = m.group(2)
+                etype = "contract_address" if m.group(1).lower() == "token" else "eth_address"
+                norm = value.lower()
+            elif kind == "evm_tx":
+                value, etype, norm = m.group(1), "eth_tx_hash", m.group(1).lower()
+            elif kind == "sol":
+                value = m.group(2)
+                if _b58decode_len(value) != 32:
+                    continue
+                etype = "sol_address"
+                norm = value
+            else:
+                value = m.group(1)
+                if _b58decode_len(value) != 64:
+                    continue
+                etype, norm = "sol_tx_sig", value
+            key = (etype, norm)
+            if key in seen:
+                continue
+            seen.add(key)
+            anchor = str(link.get("text") or "")[:80]
+            out.append(
+                ExtractedEntity(
+                    entity_type=etype,
+                    chain=chain,
+                    value=value,
+                    normalized_value=norm,
+                    context_snippet=f"explorer link {url[:160]} {anchor}".strip(),
+                    extraction_method="selector",
+                    confidence=0.9,
+                    verification_status="unverified",
+                )
+            )
+    return out
+
+
+def extract_claim_subjects(
+    text: str,
+    *,
+    links: list[dict[str, str]] | None = None,
+) -> list[ExtractedEntity]:
+    """Extra subjects for claims only: token cashtags ($WIF) and ENS names (vitalik.eth)."""
+    out: list[ExtractedEntity] = []
+    seen: set[tuple[str, str]] = set()
+    body = text or ""
+    for m in _CASHTAG_RE.finditer(body):
+        sym = m.group(1)
+        if sym in {"USD", "US"}:
+            continue
+        key = ("token_symbol", sym)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            ExtractedEntity(
+                entity_type="token_symbol",
+                chain="unknown",
+                value="$" + sym,
+                normalized_value=sym,
+                context_snippet=_snippet(body, m.start(), m.end()),
+                extraction_method="regex",
+                confidence=0.6,
+            )
+        )
+        if len(out) >= 20:
+            break
+    for m in _ENS_RE.finditer(body):
+        name = m.group(1)
+        key = ("ens_name", name)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            ExtractedEntity(
+                entity_type="ens_name",
+                chain="ethereum",
+                value=name,
+                normalized_value=name,
+                context_snippet=_snippet(body, m.start(), m.end()),
+                extraction_method="regex",
+                confidence=0.7,
+            )
+        )
+    for ent in extract_link_entities(links):
+        key = (ent.entity_type, ent.normalized_value)
+        if key not in seen:
+            seen.add(key)
+            out.append(ent)
+    return out
+
+
+def refine_solana_entity_types(entities: list[ExtractedEntity]) -> list[ExtractedEntity]:
+    """Mark Solana addresses whose context names a program as ``sol_program`` (claims only)."""
+    out: list[ExtractedEntity] = []
+    for ent in entities:
+        if ent.entity_type == "sol_address":
+            ctx = ent.context_snippet.lower()
+            idx = ctx.find(ent.value.lower())
+            before = ctx[max(0, idx - 40) : idx] if idx >= 0 else ctx
+            if any(w in before for w in _SOL_PROGRAM_CONTEXT):
+                out.append(
+                    ExtractedEntity(
+                        entity_type="sol_program",
+                        chain=ent.chain,
+                        value=ent.value,
+                        normalized_value=ent.normalized_value,
+                        context_snippet=ent.context_snippet,
+                        extraction_method=ent.extraction_method,
+                        confidence=ent.confidence,
+                        verification_status=ent.verification_status,
+                    )
+                )
+                continue
+        out.append(ent)
+    return out
